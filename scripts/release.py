@@ -106,9 +106,20 @@ def may_record(tag, going_back, tags, live):
     return None
 
 
-def newest_live_change(list_path):
-    """When the newest commit landed on main that changed something live."""
-    for commit in git("rev-list", "--first-parent", "HEAD").split():
+def waiting_since(live, list_path):
+    """Since when main has differed from what is live, so more merges don't restart the wait.
+
+    Before the first release: when the newest commit landed that changed something live.
+    """
+    commits = git("rev-list", "--first-parent", "HEAD").split()
+    if live:
+        since = commits[0]
+        for commit in commits:
+            if not live_changes(live, commit, list_path):
+                break
+            since = commit
+        return int(git("show", "-s", "--format=%ct", since))
+    for commit in commits:
         parents = git("rev-parse", f"{commit}^@").split()
         if not parents or live_changes(parents[0], commit, list_path):
             return int(git("show", "-s", "--format=%ct", commit))
@@ -119,8 +130,8 @@ def compare(tags, records, list_path, grace):
     live, newest = records.live(), tags[-1] if tags else None
     if live and live == newest and not live_changes(live, "HEAD", list_path):
         return "same", f"main is live with {live}"
-    if time.time() - newest_live_change(list_path) < grace:
-        return "waiting", "the newest change is still on its way"
+    if time.time() - waiting_since(live, list_path) < grace:
+        return "waiting", "a change is still on its way"
     if live and live == newest:
         reason = f"{live} is live, but main has newer live changes without a tag"
     else:

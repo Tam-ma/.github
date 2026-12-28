@@ -164,6 +164,18 @@ class Check(ReleaseCase):
         self.commit("app", "4")
         self.assertEqual(self.check(Hub("v1.0.3")), (True, []))
 
+    def test_more_merges_do_not_restart_the_wait(self):
+        self.commit("app", "4", when=self.old)
+        self.commit("app", "5")
+        self.assertEqual(self.check(Hub("v1.0.3")), (False, [NOT_LIVE]))
+
+    def test_a_change_that_was_taken_back_does_not_count(self):
+        before = self.git("show", "HEAD:app")
+        self.commit("app", "4", when=self.old)
+        self.commit("app", before, when=self.old)
+        self.commit("app", "5")
+        self.assertEqual(self.check(Hub("v1.0.3")), (True, []))
+
     def test_docs_do_not_make_it_wait_longer(self):
         self.commit("list.txt", "docs/\n", when=self.old)
         self.commit("docs/a")
