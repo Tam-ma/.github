@@ -43,7 +43,7 @@ class Api:
                     return error.code, text
                 if error.code < 500 or not left:
                     raise RuntimeError(f"{method} {path}: {error.code} {text[:300]}") from error
-            except urllib.error.URLError:
+            except OSError:  # no connection, or no answer in time
                 if not left:
                     raise
             time.sleep(2)
@@ -59,6 +59,8 @@ class Api:
             part = data[key] if key else data
             entries += part
             if len(part) < 100:
+                if key and len(entries) < data.get("total_count", 0):
+                    raise RuntimeError(f"GET {path}: the list is not complete")
                 return entries
             page += 1
 

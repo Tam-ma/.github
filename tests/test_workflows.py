@@ -4,6 +4,9 @@ import os
 import re
 import unittest
 
+import fake  # noqa: F401  (sets the path)
+import judge
+
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 
@@ -26,6 +29,21 @@ class Workflows(unittest.TestCase):
     def test_works_on_the_tip_of_main(self):
         for name in ("tag", "release-start", "release-finish", "live-check"):
             self.assertIn("          ref: refs/heads/main\n          path: repo\n", job(name), name)
+
+    def test_the_judging_workflow_only_reads_and_takes_only_its_own_files(self):
+        text = job("judge")
+        self.assertNotIn(": write", text)
+        self.assertEqual(text.count("uses: "), text.count("          repository: Tam-ma/.github\n"))
+        self.assertEqual(text.count("uses: "), text.count("          ref: ${{ job.workflow_sha }}\n"))
+
+    def test_the_time_limit_of_the_judging_workflow_fits_its_job(self):
+        self.assertLess(judge.LIMIT / 60, int(re.search(r"timeout-minutes: (\d+)", job("judge"))[1]))
+
+    def test_the_example_settings_can_be_used(self):
+        example, approval = re.findall(r"```json\n(.*?)```", read("README.md"), re.DOTALL)
+        settings = json.loads(example)
+        judge.read_settings(json.dumps({**settings, **json.loads("{" + approval + "}")}))
+        self.assertNotIn("approval", settings)
 
     def test_checkout_leaves_no_access_behind(self):
         for name in os.listdir(os.path.join(ROOT, ".github", "workflows")):
