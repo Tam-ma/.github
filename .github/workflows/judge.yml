@@ -1,0 +1,60 @@
+# For GitHub's organisation rule "Require workflows to pass before merging". The rule runs
+# this file in other repositories, for pull_request and merge_group. It only reads: the
+# scripts come from this repository, and nothing of the other repository is checked out.
+name: Judge
+on:
+  pull_request:
+  merge_group:
+
+permissions: {}
+
+jobs:
+  judge:
+    if: github.repository != 'Tam-ma/.github'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      environment: ${{ steps.judge.outputs.environment }}
+    steps:
+      - name: Show where this workflow comes from
+        run: |
+          echo "$SOURCE at $COMMIT"
+          test "$SOURCE" = Tam-ma/.github
+          test -n "$COMMIT"
+        env:
+          SOURCE: ${{ job.workflow_repository }}
+          COMMIT: ${{ job.workflow_sha }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Tam-ma/.github
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - id: judge
+        run: python3 shared/scripts/judge.py judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  approval: # only if the settings on main ask for it: waits for a click, not on a runner
+    needs: judge
+    if: needs.judge.outputs.environment != ''
+    environment: ${{ needs.judge.outputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Tam-ma/.github
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - run: python3 shared/scripts/judge.py confirm
+        env:
+          GH_TOKEN: ${{ github.token }}

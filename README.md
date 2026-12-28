@@ -10,6 +10,7 @@ Reusable workflows for repositories that merge through GitHub's merge queue and 
 | `release-start.yml` | May this tag be released now? If so, records that the release has started. An older tag, or the one that is already live, does nothing and is green. Going back needs a tag that was live before. |
 | `release-finish.yml` | Records how the release ended. Red if a release failed or an expected job is missing. Opens an issue for a failed release and closes it after a good release of the newest tag, also if a later start finds that tag already live. |
 | `live-check.yml` | Regular check that `main` is live. Has its own issue, which also closes by itself. |
+| `judge.yml` | For an organisation rule, see [The judging workflow](#the-judging-workflow). Looks at the pull request and at the real jobs of the queue run. |
 
 The release itself, its secrets and its environment stay in the calling repository. These workflows need none.
 
@@ -52,7 +53,7 @@ jobs:
 - Give this workflow no path filter.
 - The first job must be named `newest-main`. `e2e` waits for it and checks it on its own; `jobs` names at least one e2e job.
 - An e2e job has no `continue-on-error`, so its result is the real one.
-- List the jobs that run the tests themselves, not a job that calls another workflow.
+- `jobs` has the names of the jobs in this file. The result of a job that calls another workflow is the result of the whole call; the judging workflow also looks at each job inside it. Without the judging workflow, let the jobs in this file run the tests themselves.
 
 **2. `.github/workflows/after-merge.yml`**
 
@@ -182,6 +183,67 @@ A pull request contains the newest `main` before it enters the queue. If `main` 
 Whoever works on the pull request does this, a person or an agent; nothing merges `main` into it by itself. After the push all checks run again for the new content.
 
 The mark on a pull request is a note; the check in the queue decides. The mark may be out of date for a moment when runs overlap or a write fails; the queue checks again.
+
+## The judging workflow
+
+`judge.yml` is made for GitHub's organisation rule "Require workflows to pass before merging". The rule runs it from this repository in the repositories it is for. It only reads, and it checks out nothing of them.
+
+- **On a pull request:** does it contain the newest `main`?
+- **In the queue:** is `main` unchanged, and is the queue's content exactly the checked pull request? Then it waits for the run of `.github/workflows/checks.yml` for this queue commit and reads its jobs. Each expected job must be there exactly once and have succeeded in the newest attempt. It looks every 30 seconds, for up to 55 minutes, and reads `main` once more right before green.
+
+### What it needs in a repository
+
+**`.github/judge.json` on `main`.** What counts is always the file on `main`.
+
+```json
+{
+  "jobs": ["browser / tests", "build / linux"],
+  "show": [".github/workflows/browser.yml", ".github/workflows/build.yml", "tests/"]
+}
+```
+
+- `jobs`: the expected jobs, with the names GitHub shows for them. A job inside a called workflow has the name "calling job / job inside".
+- `show`: files the summary names if a pull request changes them, with the same patterns as `not-live.txt`. This is information and never makes the result red.
+
+**A small `.github/workflows/checks.yml`.** It says only which jobs run, their names and their order. The steps are in other files, so this file rarely changes:
+
+```yaml
+jobs:
+  newest-main:
+    # as above
+  browser:
+    needs: newest-main
+    if: github.event_name == 'merge_group'
+    uses: ./.github/workflows/browser.yml # has the job "tests"
+  build:
+    needs: newest-main
+    if: github.event_name == 'merge_group'
+    uses: ./.github/workflows/build.yml # has the job "linux"
+  e2e:
+    # as above, with needs: [newest-main, browser, build] and jobs: browser build
+```
+
+### When a pull request changes the checks themselves
+
+This means a change of `checks.yml` or `judge.json`. The summary says which checks were added, removed or changed, with a link to the difference. The result is red: "this pull request changes the checks themselves".
+
+A setting in `judge.json` on `main` allows such a change with an approval instead. It is off unless it is there:
+
+```json
+"approval": { "environment": "checks-change", "by": ["login-of-the-owner"] }
+```
+
+- The environment is one of the repository, with required reviewers. The pull request's run then waits for their click, before the queue. The summary of the run says what changes.
+- The approval is for one commit. A new push needs a new one, and a rejected commit stays rejected.
+- In the queue the judging workflow checks that the current head of the pull request has the approval of someone in `by`, given in a run of this same workflow, and that the queue has the same content.
+- The expected jobs still come from `main`. To add a job, change `checks.yml` first and `jobs` after that. To take one out or rename it, take it out of `jobs` first.
+
+### Switching it on
+
+1. Bring `checks.yml` and `judge.json` to `main`.
+2. In the organisation, add the rule "Require workflows to pass before merging" for the branch `main` of the repository, with `judge.yml` from this repository. Start with a rule that only reports ("Evaluate").
+3. For a pull request that is already open, push a commit or close and open it again: GitHub runs the workflow only from then on. It doesn't run it after a push with the workflow token.
+4. When the results are right, make the rule active.
 
 ## Releases
 

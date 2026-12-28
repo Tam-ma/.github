@@ -43,7 +43,7 @@ class Api:
                     return error.code, text
                 if error.code < 500 or not left:
                     raise RuntimeError(f"{method} {path}: {error.code} {text[:300]}") from error
-            except urllib.error.URLError:
+            except OSError:  # no connection, or no answer in time
                 if not left:
                     raise
             time.sleep(2)
