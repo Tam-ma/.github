@@ -3,6 +3,7 @@ never writes over it. The address of a status says which run wrote it.
 """
 import os
 import re
+import time
 from contextlib import contextmanager
 
 from common import run_url, runs_url
@@ -26,19 +27,26 @@ def report(api, commit, results):
         if run_number(latest.get(name.casefold())) > run_number(run_url()):
             raise NewerRun(f"{name}: a newer run reports for this commit")
     for name, (state, text) in results.items():
-        api.call("POST", f"statuses/{commit}", {
-            "context": name, "state": state, "description": text[:140], "target_url": run_url(),
-        })
+        body = {"context": name, "state": state, "description": text[:140], "target_url": run_url()}
+        for wait in (2, 5, None):  # seconds until the next try
+            try:
+                api.call("POST", f"statuses/{commit}", body)
+                break
+            except (RuntimeError, OSError):
+                if wait is None:
+                    raise
+                time.sleep(wait)
 
 
 @contextmanager
 def failure_on_error(api, commit, names):
-    """Try to turn an error into a failure of these names. If that fails too, they stay as they are."""
+    """Try to turn an error into a failure of these names. A name for which that fails too stays as it is."""
     try:
         yield
     except Exception:
-        try:
-            report(api, commit, {name: ("failure", "the run had an error") for name in names})
-        except Exception as error:
-            print(f"The failure could not be written: {error}")
+        for name in names:
+            try:
+                report(api, commit, {name: ("failure", "the run had an error")})
+            except Exception as error:
+                print(f"The failure could not be written: {error}")
         raise

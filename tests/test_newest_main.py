@@ -121,7 +121,20 @@ class Pull(unittest.TestCase):
             f"GET compare/{BASE}...{'f' * 40}": commits("x", behind=2),
         }))
         self.assertEqual(nm.mark_outdated(api), ([3], [1]))
-        self.assertEqual([path for _, path, _ in api.sent], [f"statuses/{'f' * 40}"])
+        self.assertEqual([api.states(sha * 40).get(nm.CONTEXT) for sha in "ef"], ["failure", "failure"])
+        self.assertEqual(api.states(HEAD), {})
+
+    def test_no_answer_for_one_pull_request_does_not_stop_the_others(self):
+        def no_answer():
+            raise OSError("no answer")
+
+        api = FakeApi(answers(**{
+            "GET pulls": [{"number": 1, "head": {"sha": "e" * 40}}, {"number": 3, "head": {"sha": "f" * 40}}],
+            f"GET compare/{BASE}...{'e' * 40}": no_answer,
+            f"GET compare/{BASE}...{'f' * 40}": commits("x", behind=2),
+        }))
+        self.assertEqual(nm.mark_outdated(api), ([3], [1]))
+        self.assertEqual([api.states(sha * 40).get(nm.CONTEXT) for sha in "ef"], ["failure", "failure"])
 
     def test_an_empty_or_short_comparison_is_an_error(self):
         for answer in (commits(), {**commits("x"), "total_commits": 2}):
@@ -178,7 +191,7 @@ class WholeRun(unittest.TestCase):
                     raise RuntimeError("not written")
                 return real(method, path, body, allow)
 
-            with mock.patch.object(api, "call", only_pending), self.assertRaises(RuntimeError):
+            with mock.patch.object(api, "call", only_pending), mock.patch("time.sleep"), self.assertRaises(RuntimeError):
                 self.run_it(api, name)
             self.assertEqual(api.states(commit), {nm.CONTEXT: "pending"}, name)
 

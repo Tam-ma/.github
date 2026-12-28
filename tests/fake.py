@@ -92,15 +92,16 @@ class Hub(FakeApi):
         self.records, self.issues, self.broken_status = [], [], broken_status
         self.run = {"path": ".github/workflows/release.yml", "event": "workflow_dispatch",
                     "head_branch": "main", "head_sha": "main", "repository": {"full_name": self.repo}}
-        self.runs = {"1": self.run}
+        self.runs = {"1": self.run, "100": self.run}
         for tag in live:
             self.record(tag, "success")
 
-    def record(self, tag, *states, url=f"{RUNS}/1", sha=None, creator="github-actions[bot]", age=0, **payload):
+    def record(self, tag, *states, url=f"{RUNS}/100", sha=None, creator="github-actions[bot]", age=0, **payload):
         """A record; states are its statuses, oldest first, all written age seconds ago."""
+        run = (url or "").split("/runs/")[-1].split("/")[0]
         if "success" in states:
             self.retire()
-        self.records.append({"id": len(self.records) + 1, "ref": tag, "payload": {"tag": tag, **payload},
+        self.records.append({"id": len(self.records) + 1, "ref": tag, "payload": {"tag": tag, "run": run, **payload},
                              "when": self.time(age),
                              "states": list(states), "url": url,
                              "sha": sha, "creator": {"login": creator}})
@@ -111,7 +112,7 @@ class Hub(FakeApi):
 
     def begin(self, tag, run="1", **more):
         """The record that the first job of a release writes."""
-        self.record(tag, "in_progress", url=f"{self.RUNS}/{run}/attempts/1", run=run, **more)
+        self.record(tag, "in_progress", url=f"{self.RUNS}/{run}/attempts/1", **more)
 
     def retire(self):
         """GitHub sets earlier records to inactive when a new one succeeds."""

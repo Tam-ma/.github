@@ -15,6 +15,10 @@ on:
         description: Empty in the job "announce", otherwise always "toJSON(needs)" of the calling job
         default: ""
         type: string
+    outputs:
+      checks:
+        description: The list as it was read; the last job compares it with its own
+        value: ${{ jobs.report.outputs.checks }}
 
 permissions: {}
 
@@ -30,6 +34,8 @@ jobs:
       contents: read
       pull-requests: read
       statuses: write
+    outputs:
+      checks: ${{ steps.report.outputs.checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,7 +43,8 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: shared
           persist-credentials: false
-      - run: python3 shared/scripts/report_checks.py
+      - id: report
+        run: python3 shared/scripts/report_checks.py
         env:
           GH_TOKEN: ${{ github.token }}
           CHECKS: ${{ inputs.checks }}

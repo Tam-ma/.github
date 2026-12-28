@@ -27,6 +27,11 @@ class Workflows(unittest.TestCase):
         for name in ("newest-main", "report-checks"):
             self.assertRegex(job(name), r"    concurrency:\n      group: shared-.*sha.*\n      queue: max", name)
 
+    def test_the_announced_list_is_an_output(self):
+        text = read(".github", "workflows", "report-checks.yml")
+        self.assertIn("value: ${{ jobs.report.outputs.checks }}", text)
+        self.assertIn("checks: ${{ steps.report.outputs.checks }}", text)
+
     def test_works_on_the_tip_of_main(self):
         for name in ("tag", "release-start", "release-finish", "live-check"):
             self.assertIn("          ref: refs/heads/main\n          path: repo\n", job(name), name)

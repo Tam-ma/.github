@@ -3,7 +3,7 @@
 A release is recorded as a GitHub deployment of the released commit, with the tag and
 the number of the run in its payload: in_progress before anything changes, success or
 failure at the end. A record counts if it is for the commit of its tag, was written by
-GitHub Actions, and its success points to a run of the release workflow on main.
+GitHub Actions, and its success points to the same run, one of the release workflow on main.
 The newest record alone says what is live.
 """
 import calendar
@@ -74,8 +74,14 @@ class Records:
         tag = self.payload(record, "tag")
         return written_by(record) == WRITER and tag in self.tags and record["sha"] == tag_commit(tag)
 
-    def counts(self, status):
-        return status["state"] == "success" and written_by(status) == WRITER and self.release_run(status["log_url"])
+    def counts(self, record, status):
+        """Is this a success, written by the run that the record is of?"""
+        return (
+            status["state"] == "success"
+            and written_by(status) == WRITER
+            and self.payload(record, "run") == str(run_number(status["log_url"])[0])
+            and self.release_run(status["log_url"])
+        )
 
     def newest(self):
         """Return (state, tag, since) of the newest record: nothing, running, live or unconfirmed."""
@@ -88,16 +94,16 @@ class Records:
         if self.valid(record):
             if not last or last["state"] == "in_progress":
                 return "running", tag, since
-            if self.counts(last):
+            if self.counts(record, last):
                 return "live", tag, since
         return "unconfirmed", tag, since
 
     def was_live(self, tag):
         """Does one of the last records of this tag have a success that counts?"""
-        same = [entry for entry in self.all if self.payload(entry, "tag") == tag and self.valid(entry)]
-        for record in same[:self.OF_ONE_TAG]:
+        same = [entry for entry in self.all if self.payload(entry, "tag") == tag]
+        for record in filter(self.valid, same[:self.OF_ONE_TAG]):
             good = next((status for status in self.statuses(record) if status["state"] == "success"), None)
-            if good and self.counts(good):
+            if good and self.counts(record, good):
                 return True
         return False
 
@@ -268,8 +274,9 @@ def finish(api, env):
         except Exception as error:  # whatever it is, the record then stays unfinished
             print(f"{type(error).__name__}: {error}")
             state, reason = "bad", f"{reason}, but the end could not be recorded (re-run all jobs)"
-    if state == "good" and not going_back and tag == tags[-1]:
-        report_good(api, FAILED, f"{tag} was released: {link}")
+    live = state == "good" or state == "none" and given.get("live") == tag
+    if live and not going_back and tags_on("HEAD")[-1:] == [tag]:
+        report_good(api, FAILED, f"{tag} is live: {link}")
     elif state == "bad":
         report_bad(api, FAILED, "A release failed",
                    f"The release {tag} did not finish: {reason}. {link}", repeat=True)

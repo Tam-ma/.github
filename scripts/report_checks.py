@@ -8,7 +8,7 @@ import json
 import os
 import sys
 
-from common import Api, event, say
+from common import Api, event, output, say
 from newest_main import CONTEXT, asked_for, check_head
 from statuses import failure_on_error, report
 
@@ -16,25 +16,25 @@ ANNOUNCE = "announce"
 
 
 def listed(checks):
-    """{job: check name} from lines "job: check name"."""
-    found = {}
+    """Return ({job: check name}, every name, the wrong lines) from lines "job: check name"."""
+    found, names, wrong = {}, [], []
     for line in filter(None, map(str.strip, checks.splitlines())):
         job, _, name = line.partition(": ")
         name = name.strip()
-        if not name or job == ANNOUNCE:
-            raise RuntimeError(f"not in the form 'job: check name': {line}")
-        if job in found or name.casefold() in {CONTEXT, *map(str.casefold, found.values())}:
-            raise RuntimeError(f"this job or this name is already taken: {line}")
-        found[job] = name
-    if not found:
-        raise RuntimeError("no check is listed")
-    return found
+        if not name or job in (ANNOUNCE, *found) or name.casefold() in (CONTEXT, *map(str.casefold, names)):
+            wrong.append(line)
+        else:
+            found[job] = name
+        names += [name] if name else []
+    return found, names, wrong
 
 
-def results(checks, needs):
-    """{check name: (state, text)}. Raises unless the jobs waited for are exactly the listed ones."""
-    if needs.pop(ANNOUNCE, {}).get("result") != "success":
+def results(checks, announced, first, needs):
+    """{check name: (state, text)}. Raises unless the jobs waited for are exactly the announced and listed ones."""
+    if first.get("result") != "success":
         raise RuntimeError(f"the job {ANNOUNCE!r} did not succeed")
+    if checks != announced:
+        raise RuntimeError(f"the list is not the one of the job {ANNOUNCE!r}: {announced}")
     if set(checks) != set(needs):
         raise RuntimeError(f"only listed or only waited for: {', '.join(sorted(set(checks) ^ set(needs)))}")
     return {
@@ -46,13 +46,18 @@ def results(checks, needs):
 def run():
     if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch":
         raise RuntimeError("only for a run started by hand")
-    api, commit, needs = Api(), os.environ["GITHUB_SHA"], os.environ["NEEDS"]
-    number, checks = asked_for(event(), os.environ["GITHUB_REF"]), listed(os.environ["CHECKS"])
-    with failure_on_error(api, commit, checks.values()):
+    api, commit, needs = Api(), os.environ["GITHUB_SHA"], json.loads(os.environ["NEEDS"] or "null")
+    number, (checks, names, wrong) = asked_for(event(), os.environ["GITHUB_REF"]), listed(os.environ["CHECKS"])
+    first = (needs or {}).pop(ANNOUNCE, {})
+    announced = json.loads((first.get("outputs") or {}).get("checks") or "{}")
+    with failure_on_error(api, commit, [*names, *announced.values()]):
+        if wrong or not checks:
+            raise RuntimeError(f"not 'job: check name' with each job and each name once: {wrong or 'empty list'}")
         check_head(api, number, commit)
-        states = results(checks, json.loads(needs)) if needs else {
-            name: ("pending", "started") for name in checks.values()}
+        states = {name: ("pending", "started") for name in checks.values()} if needs is None else results(
+            checks, announced, first, needs)
         report(api, commit, states)
+    output(checks=json.dumps(checks))
     for name, (_, text) in states.items():
         say(f"{name}: {text}")
 

@@ -125,12 +125,13 @@ def mark_outdated(api):
     for pull in api.pages("pulls?state=open&base=main"):
         head = pull["head"]["sha"]
         try:
-            if not contains(api, head, main):
-                write(api, head, "failure", "main has moved: merge main into this branch")
-                marked.append(pull["number"])
+            with failure_on_error(api, head, [CONTEXT]):
+                if not contains(api, head, main):
+                    write(api, head, "failure", "main has moved: merge main into this branch")
+                    marked.append(pull["number"])
         except NewerRun:
             pass  # it started after this merge, so it has judged by this main or a newer one
-        except RuntimeError as error:
+        except Exception as error:  # the others still get their turn
             print(f"pull request {pull['number']}: {error}")
             failed.append(pull["number"])
     return marked, failed
@@ -140,7 +141,7 @@ def run():
     api, name, data = Api(), os.environ["GITHUB_EVENT_NAME"], event()
     if name == "push":
         marked, failed = mark_outdated(api)
-        say(f"Set to red: {marked or 'none'}. Could not be set: {failed or 'none'}.")
+        say(f"Set to red: {marked or 'none'}. With an error: {failed or 'none'}.")
         return not failed
     if name == "merge_group":
         commit = data["merge_group"]["head_sha"]

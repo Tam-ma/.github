@@ -164,6 +164,17 @@ class Start(ReleaseCase):
             self.start(api, "v1.0.1", back=True)
         self.assertLess(api.reads, 25)
 
+    def test_the_limit_of_one_tag_includes_records_that_do_not_count(self):
+        for others, found in ((9, True), (10, False)):
+            api = Hub("v1.0.1")
+            for _ in range(others):
+                api.record("v1.0.1", "success", creator="someone")
+            if found:
+                self.assertEqual(self.start(api, "v1.0.1", back=True)["proceed"], "true")
+            else:
+                with self.assertRaisesRegex(RuntimeError, "no record"):
+                    self.start(api, "v1.0.1", back=True)
+
 
 class RecordCheck(ReleaseCase):
     """A record counts if it points to a run of the release workflow on main."""
@@ -202,6 +213,14 @@ class RecordCheck(ReleaseCase):
             api.record("v1.0.2", "success", **change)
             self.assertEqual(self.live(api), "", change)
 
+    def test_the_run_in_the_record_and_in_its_success_are_the_same(self):
+        for run in ("1", 100, None):
+            api = Hub("v1.0.1")
+            api.records[0]["payload"]["run"] = run
+            self.assertEqual(self.live(api), "", run)
+            with self.assertRaises(RuntimeError):
+                self.step("start", api, TAG="v1.0.1", GOING_BACK="true")
+
     def test_going_back_needs_a_record_that_counts(self):
         api = Hub("v1.0.1", "v1.0.3")
         api.records[0]["url"] = ""
@@ -210,11 +229,11 @@ class RecordCheck(ReleaseCase):
 
 
 class Finish(ReleaseCase):
-    def finish(self, api, tag="v1.0.3", jobs="deploy", back=False, attempt="1", proceed="true", start="success", commit=None, begin=True, **results):
+    def finish(self, api, tag="v1.0.3", jobs="deploy", back=False, attempt="1", proceed="true", start="success", commit=None, begin=True, live="", **results):
         if begin and proceed == "true" and start == "success":
             api.begin(tag)
         commit = commit or self.git("rev-parse", f"refs/tags/{tag}")
-        outputs = {"proceed": proceed, "attempt": "1", "commit": commit, "going_back": str(back).lower()}
+        outputs = {"proceed": proceed, "attempt": "1", "commit": commit, "live": live, "going_back": str(back).lower()}
         needs = {"start": {"result": start, "outputs": outputs if start == "success" else {}}}
         needs.update({name: {"result": result, "outputs": {}} for name, result in results.items()})
         return self.step("finish", api, TAG=tag, JOBS=jobs, NEEDS=json.dumps(needs), PROCEED=proceed,
@@ -290,6 +309,14 @@ class Finish(ReleaseCase):
         self.assertTrue(self.finish(api, tag="v1.0.2", proceed="false", deploy="skipped"))
         self.assertEqual((len(api.records), api.issues), (1, []))
         self.assertFalse(self.finish(api, tag="v1.0.2", proceed="false", deploy="success"))
+
+    def test_the_newest_tag_already_live_closes_the_issue(self):
+        for tag, live, closes in (("v1.0.3", "v1.0.3", True), ("v1.0.2", "v1.0.2", False), ("v1.0.2", "v1.0.3", False)):
+            api = Hub(live)
+            report_bad(api, FAILED, "title", "text", repeat=True)
+            self.assertTrue(self.finish(api, tag=tag, live=live, proceed="false", deploy="skipped"))
+            self.assertEqual(api.open_kinds(), [] if closes else [FAILED], (tag, live))
+            self.assertEqual(len(api.records), 1)
 
     def test_partial_re_run_is_red_and_records_nothing(self):
         api = Hub("v1.0.1")
