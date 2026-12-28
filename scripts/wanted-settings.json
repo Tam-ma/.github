@@ -1,0 +1,21 @@
+{
+  "rules on main": {
+    "deletion": {},
+    "non_fast_forward": {},
+    "pull_request": {},
+    "merge_queue": {
+      "merge_method": ["SQUASH", "MERGE"],
+      "grouping_strategy": ["ALLGREEN"],
+      "max_entries_to_build": [1],
+      "min_entries_to_merge": [1],
+      "max_entries_to_merge": [1]
+    }
+  },
+  "required checks": ["contains newest main", "e2e / result"],
+  "rules on v* tags": ["deletion", "update"],
+  "environment": {"name": "production", "allowed": ["branch main"]},
+  "workflow token": {
+    "default_workflow_permissions": "read",
+    "can_approve_pull_request_reviews": false
+  }
+}

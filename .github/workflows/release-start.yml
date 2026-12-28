@@ -1,0 +1,59 @@
+# First job of a release: may this tag be released now?
+name: Release start
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      going-back:
+        description: Allow an older tag that was live before
+        default: false
+        type: boolean
+      live-name:
+        description: The name under which live versions are recorded
+        default: live
+        type: string
+    outputs:
+      proceed:
+        description: true, or false if a newer tag exists
+        value: ${{ jobs.start.outputs.proceed }}
+      live:
+        description: The tag that is live now, or empty
+        value: ${{ jobs.start.outputs.live }}
+
+permissions: {}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: read
+    outputs:
+      proceed: ${{ steps.start.outputs.proceed }}
+      live: ${{ steps.start.outputs.live }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: repo
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - id: start
+        run: python3 ../shared/scripts/release.py start
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          GOING_BACK: ${{ inputs.going-back }}
+          LIVE_NAME: ${{ inputs.live-name }}

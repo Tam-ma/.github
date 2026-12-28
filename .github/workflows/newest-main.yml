@@ -1,0 +1,27 @@
+# The check "contains newest main". Call it for pull_request, workflow_dispatch and
+# merge_group (does this commit contain the newest main?) and for a push to main
+# (turn it red on every open pull request that is now outdated).
+name: Newest main
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - run: python3 shared/scripts/newest_main.py
+        env:
+          GH_TOKEN: ${{ github.token }}

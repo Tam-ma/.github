@@ -1,0 +1,50 @@
+# After a merge: set the version tag and start the release workflow on main.
+name: Tag
+on:
+  workflow_call:
+    inputs:
+      not-live:
+        description: File with the patterns of files that are not live
+        default: .github/not-live.txt
+        type: string
+      release-workflow:
+        description: File name of the release workflow
+        default: release.yml
+        type: string
+    outputs:
+      tag:
+        description: The tag, or empty if nothing live changed
+        value: ${{ jobs.tag.outputs.tag }}
+
+permissions: {}
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - id: tag
+        run: python3 ../shared/scripts/tag_main.py
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOT_LIVE: ${{ inputs.not-live }}
+          RELEASE_WORKFLOW: ${{ inputs.release-workflow }}

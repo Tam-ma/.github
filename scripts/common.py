@@ -1,0 +1,107 @@
+"""Small helpers shared by the scripts: GitHub API, git, version tags, output."""
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+TAG = re.compile(r"v1\.0\.([1-9][0-9]*)")
+
+
+class Api:
+    """The GitHub REST API of one repository."""
+
+    def __init__(self, repo=None, token=None):
+        self.repo = repo or os.environ["GITHUB_REPOSITORY"]
+        self.token = token or os.environ["GH_TOKEN"]
+        self.base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+    def call(self, method, path, body=None, allow=()):
+        """Return (status, data). A status that is neither 2xx nor in allow raises."""
+        request = urllib.request.Request(
+            f"{self.base}/repos/{self.repo}{'/' if path else ''}{path}",
+            method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        tries = 3 if method == "GET" else 1
+        for left in reversed(range(tries)):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as answer:
+                    text = answer.read()
+                    return answer.status, json.loads(text) if text else None
+            except urllib.error.HTTPError as error:
+                text = error.read().decode(errors="replace")
+                if error.code in allow:
+                    return error.code, text
+                if error.code < 500 or not left:
+                    raise RuntimeError(f"{method} {path}: {error.code} {text[:300]}") from error
+            except urllib.error.URLError:
+                if not left:
+                    raise
+            time.sleep(2)
+
+    def get(self, path):
+        return self.call("GET", path)[1]
+
+    def pages(self, path, key=None):
+        """All entries of a list, page by page."""
+        entries, page = [], 1
+        while True:
+            data = self.get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+            part = data[key] if key else data
+            entries += part
+            if len(part) < 100:
+                return entries
+            page += 1
+
+
+def git(*args, cwd="."):
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, stdout=subprocess.PIPE, text=True
+    ).stdout
+
+
+def tag_number(tag):
+    """The number of a version tag, or None if it isn't one."""
+    match = TAG.fullmatch(tag or "")
+    return int(match[1]) if match else None
+
+
+def tags_on(commit, cwd="."):
+    """The version tags that are part of this commit's history, oldest first."""
+    if git("rev-parse", "--is-shallow-repository", cwd=cwd).strip() != "false":
+        raise RuntimeError("the full history is needed")
+    tags = git("tag", "--merged", commit, "--list", "v1.0.*", cwd=cwd).split()
+    return sorted((tag for tag in tags if tag_number(tag)), key=tag_number)
+
+
+def event():
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+        return json.load(file)
+
+
+def run_url():
+    env = os.environ
+    return f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+
+
+def say(text):
+    """Write to the log and to the summary page of the run."""
+    print(text, flush=True)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(text + "\n\n")
+
+
+def output(**values):
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with open(path, "a", encoding="utf-8") as file:
+            for name, value in values.items():
+                file.write(f"{name}={value}\n")

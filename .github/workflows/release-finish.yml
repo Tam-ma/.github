@@ -1,0 +1,47 @@
+# Last job of a release: record what is live, open or close the issue.
+# The calling job needs `if: always()`.
+name: Release finish
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      proceed:
+        description: The output "proceed" of the release start
+        required: true
+        type: string
+      needs:
+        description: Always "toJSON(needs)" of the calling job
+        required: true
+        type: string
+      live-name:
+        description: The name under which live versions are recorded
+        default: live
+        type: string
+
+permissions: {}
+
+jobs:
+  finish:
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - run: python3 shared/scripts/release.py finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PROCEED: ${{ inputs.proceed }}
+          NEEDS: ${{ inputs.needs }}
+          LIVE_NAME: ${{ inputs.live-name }}
