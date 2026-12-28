@@ -1,0 +1,38 @@
+# For a run started by hand (update-next does that): repeat the results of the required
+# jobs as commit statuses, because GitHub counts only those for the pull request.
+# The calling job needs `if: always() && github.event_name == 'workflow_dispatch'`.
+name: Report checks
+on:
+  workflow_call:
+    inputs:
+      checks:
+        description: One line per required check, job and name of the check with a colon between
+        required: true
+        type: string
+      needs:
+        description: Always "toJSON(needs)" of the calling job
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  report:
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - run: python3 shared/scripts/report_checks.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKS: ${{ inputs.checks }}
+          NEEDS: ${{ inputs.needs }}
