@@ -1,7 +1,6 @@
 """After a merge: pull main into the next pull request that is marked ready."""
 import os
 import sys
-from urllib.parse import quote
 
 from common import Api, say
 from newest_main import CONTEXT, contains, main_tip
@@ -30,29 +29,43 @@ def start_checks(api, pull, workflow):
     })
 
 
+def up_to_date(api, pull, main, workflow):
+    """Does it contain the newest main? Then make sure that its checks were started."""
+    head = pull["head"]["sha"]
+    if not contains(api, head, main):
+        return False
+    statuses = api.pages(f"commits/{head}/status", key="statuses")
+    if not any(status["context"] == CONTEXT for status in statuses):
+        start_checks(api, pull, workflow)
+    return True
+
+
 def update_next(api, label, workflow):
-    """Return what was done, as text."""
+    """Return what was done, as text. Any answer that isn't expected raises."""
     main, passed = main_tip(api), []
     pulls = api.pages("pulls?state=open&base=main")
     for pull in sorted(pulls, key=lambda entry: entry["number"]):
         if not ready(pull, label, api.repo):
             continue
-        number, head = pull["number"], pull["head"]["sha"]
-        if contains(api, head, main):
-            statuses = api.get(f"commits/{quote(head)}/status?per_page=100")["statuses"]
-            if not any(status["context"] == CONTEXT for status in statuses):
-                start_checks(api, pull, workflow)
-            return f"Pull request {number} already contains the newest main. Passed over: {passed or 'none'}."
+        number = pull["number"]
+        already = f"Pull request {number} already contains the newest main. Passed over: {passed or 'none'}."
+        if up_to_date(api, pull, main, workflow):
+            return already
         status, _ = api.call("POST", "merges", {
             "base": pull["head"]["ref"],
             "head": main,
             "commit_message": "Merge main into this branch",
-        }, allow=(403, 404, 409, 422))
+        }, allow=(409,))
         if status == 201:
             start_checks(api, pull, workflow)
             return f"Pulled main into pull request {number}. Passed over: {passed or 'none'}."
-        reason = "there is a conflict" if status == 409 else f"GitHub refused it ({status})"
-        note(api, pull, f"main could not be merged into this branch by itself: {reason}. "
+        if status == 204:  # nothing to merge: someone else was faster
+            if up_to_date(api, api.get(f"pulls/{number}"), main, workflow):
+                return already
+            raise RuntimeError(f"pull request {number}: nothing was merged, but it is still outdated")
+        if status != 409:
+            raise RuntimeError(f"pull request {number}: unexpected answer {status}")
+        note(api, pull, "main could not be merged into this branch by itself: there is a conflict. "
                         "Please merge main by hand.")
         passed.append(number)
     return f"No pull request to update. Passed over: {passed or 'none'}."

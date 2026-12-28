@@ -1,5 +1,4 @@
 """Which files count as live. Everything does, except what the caller's list names."""
-import os
 import re
 
 from common import git
@@ -14,17 +13,23 @@ def pattern(line):
     return re.compile("".join(known.get(part) or re.escape(part) for part in parts), re.DOTALL)
 
 
-def read_list(path):
-    """The patterns of files that are not live. No list: everything is live."""
-    if not os.path.exists(path):
+def read_list(commit, path, cwd="."):
+    """The patterns of files that are not live, as of this commit. No list: everything is live."""
+    entry = git("ls-tree", commit, "--", path, cwd=cwd).split()
+    if not entry:
         return []
-    with open(path, encoding="utf-8") as file:
-        lines = [line.strip() for line in file]
+    lines = [line.strip() for line in git("cat-file", "blob", entry[2], cwd=cwd).splitlines()]
     return [pattern(line) for line in lines if line and not line.startswith("#")]
 
 
-def live_changes(old, new, not_live, cwd="."):
-    """The live files that differ between two commits. A renamed file counts twice."""
+def live_changes(old, new, list_path, cwd="."):
+    """The live files that differ between two commits. A renamed file counts twice.
+
+    A file is only not live if the lists of both commits say so. The list itself is always live.
+    """
+    lists = [read_list(commit, list_path, cwd) for commit in (old, new)]
     names = git("diff", "--name-only", "--no-renames", "-z", old, new, "--", cwd=cwd)
-    files = [name for name in names.split("\0") if name]
-    return [name for name in files if not any(rule.fullmatch(name) for rule in not_live)]
+    return [
+        name for name in names.split("\0") if name
+        and (name == list_path or not all(any(rule.fullmatch(name) for rule in rules) for rules in lists))
+    ]

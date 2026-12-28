@@ -62,3 +62,55 @@ class GitCase(unittest.TestCase):
         dates = {"GIT_COMMITTER_DATE": f"@{when} +0000"} if when else {}
         self.git("commit", "-qm", f"change {name}", **dates)
         return self.git("rev-parse", "HEAD")
+
+
+class Hub(FakeApi):
+    """A stand-in that remembers deployment records and issues."""
+
+    def __init__(self, *live, broken_status=False):
+        super().__init__()
+        self.records, self.issues, self.broken_status = [], [], broken_status
+        for tag in live:
+            self.record(tag, "success")
+
+    def record(self, tag, *states):
+        """A record; states are its statuses, oldest first."""
+        if "success" in states:
+            self.retire()
+        self.records.append({"id": len(self.records) + 1, "ref": tag, "states": list(states)})
+
+    def retire(self):
+        """GitHub sets earlier records to inactive when a new one succeeds."""
+        for record in self.records:
+            if record["states"][-1:] == ["success"]:
+                record["states"].append("inactive")
+
+    def open_kinds(self):
+        return [issue["body"].split("<!-- ")[-1].split(" ")[0] for issue in self.issues if issue["state"] == "open"]
+
+    def call(self, method, path, body=None, allow=()):
+        parts = path.split("?")[0].split("/")
+        if parts[0] == "deployments":
+            if len(parts) == 3:
+                states = self.records[int(parts[1]) - 1]["states"]
+                if method == "GET":
+                    return 200, [{"id": n, "state": state} for n, state in enumerate(states)]
+                if self.broken_status:
+                    raise RuntimeError("no status")
+                self.retire()
+                states.append(body["state"])
+                return 201, {}
+            if method == "GET":
+                return 200, [{"id": entry["id"], "ref": entry["ref"]} for entry in self.records]
+            self.record(body["ref"])
+            return 201, {"id": len(self.records)}
+        if parts[0] == "issues":
+            if method == "GET":
+                return 200, [issue for issue in self.issues if issue["state"] == "open"]
+            if len(parts) == 1:
+                self.issues.append({"number": len(self.issues) + 1, "state": "open", "body": body["body"],
+                                    "user": {"login": "github-actions[bot]"}})
+            elif method == "PATCH":
+                self.issues[int(parts[1]) - 1].update(body)
+            return 201, {}
+        return super().call(method, path, body, allow)

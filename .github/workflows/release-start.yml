@@ -1,4 +1,4 @@
-# First job of a release: may this tag be released now?
+# First job of a release: may this tag be released now? The calling job must be named "start".
 name: Release start
 on:
   workflow_call:
@@ -16,11 +16,16 @@ on:
         type: string
     outputs:
       proceed:
-        description: true, or false if a newer tag exists
+        description: true, or false if a newer tag exists or this one is already live
         value: ${{ jobs.start.outputs.proceed }}
       live:
         description: The tag that is live now, or empty
         value: ${{ jobs.start.outputs.live }}
+      attempt:
+        description: The attempt of this run; every release job compares it with github.run_attempt
+        value: ${{ jobs.start.outputs.attempt }}
+      going_back:
+        value: ${{ jobs.start.outputs.going_back }}
 
 permissions: {}
 
@@ -34,6 +39,8 @@ jobs:
     outputs:
       proceed: ${{ steps.start.outputs.proceed }}
       live: ${{ steps.start.outputs.live }}
+      attempt: ${{ steps.start.outputs.attempt }}
+      going_back: ${{ steps.start.outputs.going_back }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

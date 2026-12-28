@@ -1,47 +1,197 @@
+import json
+import os
+import time
 import unittest
+from contextlib import chdir
+from unittest import mock
 
-from fake import FakeApi, GitCase
+from fake import FakeApi, GitCase, Hub
 from issues import BOT, FAILED, NOT_LIVE, mark, report_bad, report_good
-from live_files import pattern
-from release import compare, live_records, may_start, outcome
+import release
 
-TAGS = ["v1.0.2", "v1.0.9", "v1.0.10"]
+HOUR = 3600
 
 
-class Start(unittest.TestCase):
+class ReleaseCase(GitCase):
+    """A repository with v1.0.1 to v1.0.3 on main; each one changed the app."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = int(time.time()) - 100 * HOUR
+        for number in (1, 2, 3):
+            self.commit("app", str(number), when=self.old)
+            self.git("tag", f"v1.0.{number}")
+
+    def step(self, name, api, **env):
+        """Run a step like the workflow does. Return (result, its outputs)."""
+        out = os.path.join(self.dir, ".git", "output")
+        open(out, "w", encoding="utf-8").close()
+        env = {
+            "GITHUB_SERVER_URL": "https://example.invalid", "GITHUB_REPOSITORY": "someone/something",
+            "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": out, "GITHUB_STEP_SUMMARY": "",
+            "LIVE_NAME": "live", "NOT_LIVE": "list.txt", "GRACE_MINUTES": "60",
+            "GOING_BACK": "false", "PROCEED": "true", **env,
+        }
+        with chdir(self.dir), mock.patch.dict(os.environ, env):
+            result = getattr(release, name)(api, os.environ)
+        with open(out, encoding="utf-8") as file:
+            return result, dict(line.rstrip("\n").split("=", 1) for line in file)
+
+
+class Start(ReleaseCase):
+    def start(self, api, tag, back=False):
+        return self.step("start", api, TAG=tag, GOING_BACK=str(back).lower())[1]
+
     def test_newest_starts_older_does_nothing(self):
-        self.assertTrue(may_start("v1.0.10", False, TAGS, [])[0])
-        self.assertFalse(may_start("v1.0.9", False, TAGS, ["v1.0.10"])[0])
+        self.assertEqual(self.start(Hub("v1.0.1"), "v1.0.3")["proceed"], "true")
+        self.assertEqual(self.start(Hub("v1.0.1"), "v1.0.2")["proceed"], "false")
+
+    def test_gives_out_the_attempt(self):
+        self.assertEqual(self.start(Hub(), "v1.0.3")["attempt"], "1")
+
+    def test_already_live_does_nothing(self):
+        self.assertEqual(self.start(Hub("v1.0.3"), "v1.0.3")["proceed"], "false")
 
     def test_going_back_only_to_what_was_live(self):
-        self.assertTrue(may_start("v1.0.2", True, TAGS, ["v1.0.10", "v1.0.2"])[0])
+        self.assertEqual(self.start(Hub("v1.0.1", "v1.0.3"), "v1.0.1", back=True)["proceed"], "true")
         with self.assertRaises(RuntimeError):
-            may_start("v1.0.9", True, TAGS, ["v1.0.10", "v1.0.2"])
+            self.start(Hub("v1.0.1", "v1.0.3"), "v1.0.2", back=True)
+
+    def test_going_back_to_the_recorded_version_after_a_half_failed_release(self):
+        self.assertEqual(self.start(Hub("v1.0.2"), "v1.0.2", back=True)["proceed"], "true")
 
     def test_unknown_tag(self):
         for back in (True, False):
             with self.assertRaises(RuntimeError):
-                may_start("v1.0.11", back, TAGS, ["v1.0.11"])
+                self.start(Hub("v1.0.9"), "v1.0.9", back=back)
 
-    def test_newest_record_first_and_only_version_tags(self):
-        api = FakeApi({"GET deployments": [
-            {"id": 1, "ref": "v1.0.2"}, {"id": 3, "ref": "v1.0.10"}, {"id": 2, "ref": "main"}]})
-        self.assertEqual(live_records(api, "live"), ["v1.0.10", "v1.0.2"])
+    def test_an_incomplete_record_is_not_live(self):
+        api = Hub("v1.0.1")
+        api.record("v1.0.3")
+        found = self.start(api, "v1.0.3")
+        self.assertEqual((found["live"], found["proceed"]), ("v1.0.1", "true"))
+        with self.assertRaises(RuntimeError):
+            self.start(api, "v1.0.3", back=True)
 
 
-class Outcome(unittest.TestCase):
-    def test_outcome(self):
-        for proceed, results, want in (
-            (True, ["success", "success"], "good"),
-            (True, ["success", "failure"], "bad"),
-            (True, ["success", "cancelled"], "bad"),
-            (True, ["success", "skipped"], "bad"),
-            (False, ["success", "skipped"], "none"),
-            (False, ["failure", "skipped"], "bad"),
-            (True, [], "bad"),
+class Finish(ReleaseCase):
+    def finish(self, api, tag="v1.0.3", jobs="deploy", back=False, attempt="1", proceed="true", start="success", **results):
+        outputs = {"proceed": proceed, "attempt": "1", "going_back": str(back).lower()}
+        needs = {"start": {"result": start, "outputs": outputs if start == "success" else {}}}
+        needs.update({name: {"result": result, "outputs": {}} for name, result in results.items()})
+        return self.step("finish", api, TAG=tag, JOBS=jobs, NEEDS=json.dumps(needs), PROCEED=proceed,
+                         GOING_BACK=str(back).lower(), GITHUB_RUN_ATTEMPT=attempt)[0]
+
+    def live(self, api):
+        return [entry["ref"] for entry in api.records if entry["states"][-1:] == ["success"]]
+
+    def test_good(self):
+        api = Hub("v1.0.1")
+        self.assertTrue(self.finish(api, deploy="success"))
+        self.assertEqual((self.live(api), api.open_kinds()), (["v1.0.3"], []))
+
+    def test_anything_but_exactly_the_expected_jobs_is_bad_and_red(self):
+        for jobs, results in (
+            ("deploy", {"deploy": "failure"}), ("deploy", {"deploy": "cancelled"}), ("deploy", {"deploy": "skipped"}),
+            ("one two", {"one": "success"}), ("one", {"one": "success", "two": "success"}),
+            ("", {}), ("start", {}), ("deploy", {}), ("", {"deploy": "success"}),
         ):
-            needs = {str(n): {"result": result} for n, result in enumerate(results)}
-            self.assertEqual(outcome(proceed, needs), want, (proceed, results))
+            api = Hub("v1.0.1")
+            self.assertFalse(self.finish(api, jobs=jobs, **results), (jobs, results))
+            self.assertEqual((self.live(api), api.open_kinds()), (["v1.0.1"], [FAILED]), (jobs, results))
+
+    def test_failed_start_is_bad(self):
+        api = Hub()
+        self.assertFalse(self.finish(api, start="failure", proceed="", deploy="skipped"))
+        self.assertEqual(api.open_kinds(), [FAILED])
+
+    def test_nothing_to_do(self):
+        api = Hub("v1.0.3")
+        self.assertTrue(self.finish(api, tag="v1.0.2", proceed="false", deploy="skipped"))
+        self.assertEqual((len(api.records), api.issues), (1, []))
+        self.assertFalse(self.finish(api, tag="v1.0.2", proceed="false", deploy="success"))
+
+    def test_partial_re_run_is_red_and_records_nothing(self):
+        api = Hub("v1.0.1")
+        self.assertFalse(self.finish(api, attempt="2", deploy="success"))
+        self.assertEqual((self.live(api), api.issues), (["v1.0.1"], []))
+
+    def test_does_not_record_an_older_tag_over_a_newer_live_one(self):
+        api = Hub("v1.0.3")
+        self.assertFalse(self.finish(api, tag="v1.0.2", deploy="success"))
+        self.assertEqual((self.live(api), api.open_kinds()), (["v1.0.3"], [FAILED]))
+
+    def test_records_the_truth_if_a_newer_tag_waits(self):
+        api = Hub("v1.0.1")
+        self.assertTrue(self.finish(api, tag="v1.0.2", deploy="success"))
+        self.assertEqual(self.live(api), ["v1.0.2"])
+
+    def test_only_the_newest_tag_closes_the_issue(self):
+        api = Hub("v1.0.1", "v1.0.2")
+        self.finish(api, deploy="failure")
+        self.assertTrue(self.finish(api, tag="v1.0.1", back=True, deploy="success"))
+        self.assertEqual((self.live(api), api.open_kinds()), (["v1.0.1"], [FAILED]))
+        self.assertTrue(self.finish(api, deploy="success"))
+        self.assertEqual(api.open_kinds(), [])
+
+    def test_incomplete_record_is_reported_and_completed_by_a_re_run(self):
+        api = Hub("v1.0.1", broken_status=True)
+        self.assertFalse(self.finish(api, deploy="success"))
+        self.assertEqual((self.live(api), api.open_kinds()), (["v1.0.1"], [FAILED]))
+        api.broken_status = False
+        self.assertTrue(self.finish(api, deploy="success"))
+        self.assertEqual((self.live(api)[-1], len(api.records), api.open_kinds()), ("v1.0.3", 2, []))
+
+    def test_an_incomplete_record_before_another_release_is_not_reused(self):
+        api = Hub("v1.0.1")
+        api.record("v1.0.3")
+        api.record("v1.0.1", "success")
+        self.assertTrue(self.finish(api, deploy="success"))
+        self.assertEqual(len(api.records), 4)
+
+
+class Check(ReleaseCase):
+    def check(self, api):
+        return self.step("check", api)[0], api.open_kinds()
+
+    def test_same_also_with_newer_docs(self):
+        self.commit("list.txt", "docs/\n", when=self.old)
+        self.git("tag", "v1.0.4")
+        self.commit("docs/a")
+        self.assertEqual(self.check(Hub("v1.0.4")), (True, []))
+
+    def test_waits_only_after_a_new_live_change(self):
+        self.commit("app", "4")
+        self.assertEqual(self.check(Hub("v1.0.3")), (True, []))
+
+    def test_docs_do_not_make_it_wait_longer(self):
+        self.commit("list.txt", "docs/\n", when=self.old)
+        self.commit("docs/a")
+        self.assertEqual(self.check(Hub("v1.0.3")), (False, [NOT_LIVE]))
+
+    def test_no_tag_and_no_record(self):
+        self.git("tag", "-d", "v1.0.1", "v1.0.2", "v1.0.3")
+        self.assertEqual(self.check(Hub()), (False, [NOT_LIVE]))
+        self.commit("app", "4")
+        self.assertEqual(self.check(Hub()), (True, []))
+
+    def test_tag_without_a_release(self):
+        self.assertEqual(self.check(Hub("v1.0.2")), (False, [NOT_LIVE]))
+        self.assertEqual(self.check(Hub()), (False, [NOT_LIVE]))
+
+    def test_after_going_back_the_issue_opens(self):
+        self.assertEqual(self.check(Hub("v1.0.1", "v1.0.3", "v1.0.1")), (False, [NOT_LIVE]))
+
+    def test_incomplete_record(self):
+        api = Hub("v1.0.2")
+        api.record("v1.0.3")
+        self.assertEqual(self.check(api), (False, [NOT_LIVE]))
+
+    def test_closes_its_issue(self):
+        api = Hub("v1.0.2")
+        self.check(api)
+        api.record("v1.0.3", "success")
+        self.assertEqual(self.check(api), (True, []))
 
 
 class Issues(unittest.TestCase):
@@ -64,39 +214,3 @@ class Issues(unittest.TestCase):
             self.issue(7, FAILED, pull_request={})]})
         report_good(api, FAILED, "fine")
         self.assertEqual([path for _, path, _ in api.sent], ["issues/4/comments", "issues/4"])
-
-
-class Compare(GitCase):
-    def setUp(self):
-        super().setUp()
-        self.commit("app", "1", when=1000)
-        self.git("tag", "v1.0.1")
-
-    def state(self, live, now, tags=None):
-        tags = tags if tags is not None else self.git("tag").split()
-        return compare(live, tags, "HEAD", [pattern("docs/")], 60, now, self.dir)[0]
-
-    def test_same_also_with_newer_docs(self):
-        self.commit("docs/a", when=2000)
-        self.assertEqual(self.state("v1.0.1", 9000), "same")
-
-    def test_time_counts_from_the_first_change_that_is_not_live(self):
-        self.commit("docs/a", when=2000)
-        self.commit("app", "2", when=3000)
-        self.assertEqual(self.state("v1.0.1", 3030), "waiting")
-        self.commit("app", "3", when=3050)
-        self.assertEqual(self.state("v1.0.1", 3100), "different")
-
-    def test_change_undone_but_its_tag_never_went_live(self):
-        self.commit("app", "2", when=3000)
-        self.git("tag", "v1.0.2")
-        self.commit("app", "1", when=3010)
-        self.assertEqual(self.state("v1.0.1", 9000), "different")
-
-    def test_nothing_live_yet(self):
-        self.assertEqual(self.state(None, 1010), "waiting")
-        self.assertEqual(self.state(None, 9000), "different")
-        self.assertEqual(self.state(None, 9000, tags=[]), "waiting")
-
-    def test_live_tag_is_gone(self):
-        self.assertEqual(self.state("v1.0.5", 9000), "different")

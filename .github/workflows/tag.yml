@@ -1,4 +1,5 @@
-# After a merge: set the version tag and start the release workflow on main.
+# After a merge: set the version tag and start the release workflow on main. One job
+# after the other, and each one looks at the newest main.
 name: Tag
 on:
   workflow_call:
@@ -22,6 +23,9 @@ jobs:
   tag:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: shared-tag
+      queue: max
     permissions:
       actions: write
       contents: write
@@ -30,11 +34,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           path: repo
           fetch-depth: 0
           fetch-tags: true
-          filter: blob:none
-          persist-credentials: false
+          filter: blob:none # git fetches single files later, so it keeps the read access
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}

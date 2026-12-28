@@ -1,10 +1,12 @@
 import unittest
+from unittest import mock
 
 from fake import FakeApi
 from newest_main import CONTEXT
 from update_next import update_next
 
 MAIN = "a" * 40
+EXTRA = {}
 
 
 def pull(number, label="ready", draft=False, repo=FakeApi.repo):
@@ -12,14 +14,16 @@ def pull(number, label="ready", draft=False, repo=FakeApi.repo):
             "head": {"sha": f"sha{number}", "ref": f"branch{number}", "repo": {"full_name": repo}}}
 
 
-def run(pulls, merges=(201, {}), behind=1, statuses=(), comments=()):
+def run(pulls, merges=(201, {}), behind=1, statuses=(), comments=(), reread=None):
     api = FakeApi({
         "GET git/ref/heads/main": {"object": {"sha": MAIN}},
         "GET pulls": pulls,
         "POST merges": merges,
         **{f"GET compare/{MAIN}...sha{n}": {"behind_by": behind} for n in range(9)},
         **{f"GET commits/sha{n}/status": {"statuses": list(statuses)} for n in range(9)},
+        "GET pulls/4": reread,
         **{f"GET issues/{n}/comments": list(comments) for n in range(9)},
+        **EXTRA,
     })
     update_next(api, "ready", "checks.yml")
     return [(path, (body.get("base") or body.get("ref") or "note")) for _, path, body in api.sent]
@@ -46,3 +50,32 @@ class UpdateNext(unittest.TestCase):
     def test_already_updated(self):
         self.assertEqual(run([pull(4)], behind=0, statuses=[{"context": CONTEXT}]), [])
         self.assertEqual(run([pull(4)], behind=0), [(START, "branch4")])
+
+    def test_already_merged_by_someone_else_meanwhile(self):
+        fresh = pull(4)
+        fresh["head"]["sha"] = "fresh"
+        api_answers = {f"GET compare/{MAIN}...fresh": {"behind_by": 0}, "GET commits/fresh/status": {"statuses": []}}
+        with mock.patch.dict(EXTRA, api_answers):
+            self.assertEqual(run([pull(4)], merges=(204, None), reread=fresh),
+                             [("merges", "branch4"), (START, "branch4")])
+
+    def test_nothing_merged_but_still_outdated_is_red(self):
+        with self.assertRaises(RuntimeError):
+            run([pull(4)], merges=(204, None), reread=pull(4))
+
+    def test_any_other_answer_is_red(self):
+        for status in (403, 404, 422, 500):
+            with self.assertRaises(RuntimeError, msg=status):
+                run([pull(4), pull(5)], merges=(status, ""))
+
+    def test_reads_all_pages_of_statuses(self):
+        class Paged(FakeApi):
+            def pages(self, path, key=None):
+                if "/status" in path:
+                    return [{"context": CONTEXT}]
+                return super().pages(path, key)
+
+        api = Paged({"GET git/ref/heads/main": {"object": {"sha": MAIN}}, "GET pulls": [pull(4)],
+                     f"GET compare/{MAIN}...sha4": {"behind_by": 0}, "GET commits/sha4/status": {"statuses": []}})
+        update_next(api, "ready", "checks.yml")
+        self.assertEqual(api.sent, [])
