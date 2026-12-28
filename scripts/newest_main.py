@@ -73,7 +73,10 @@ def started_for(api, data, ref, commit):
     number = str((data.get("inputs") or {}).get("pull_request") or "")
     if QUEUE_REF.fullmatch(ref) or not number.isdecimal():
         raise RuntimeError("start this on the branch of a pull request, with its number")
-    head = api.get(f"pulls/{number}")["head"]
+    pull = api.get(f"pulls/{number}")
+    head = pull["head"]
+    if pull["state"] != "open" or pull["base"]["ref"] != "main":
+        raise RuntimeError(f"pull request {number} is not open for main")
     if head["sha"] != commit or (head["repo"] or {}).get("full_name") != api.repo:
         raise RuntimeError(f"this commit is not the head of pull request {number}")
     return int(number)
