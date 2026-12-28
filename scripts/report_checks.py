@@ -7,7 +7,8 @@ import json
 import os
 import sys
 
-from common import Api, run_url, say
+from common import Api, event, run_url, say
+from newest_main import started_for
 
 
 def results(checks, needs):
@@ -26,9 +27,10 @@ def results(checks, needs):
 def run():
     if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch":
         raise RuntimeError("only for a run started by hand")
-    api = Api()
+    api, commit = Api(), os.environ["GITHUB_SHA"]
+    started_for(api, event(), os.environ["GITHUB_REF"], commit)
     for name, passed in results(os.environ["CHECKS"], json.loads(os.environ["NEEDS"])).items():
-        api.call("POST", f"statuses/{os.environ['GITHUB_SHA']}", {
+        api.call("POST", f"statuses/{commit}", {
             "context": name,
             "state": "success" if passed else "failure",
             "description": "passed" if passed else "did not pass",

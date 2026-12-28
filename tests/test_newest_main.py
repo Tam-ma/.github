@@ -48,6 +48,20 @@ class Queue(unittest.TestCase):
         self.assertFalse(self.judge(ref=REF.replace("/main/", "/other/")))
 
 
+class StartedByHand(unittest.TestCase):
+    def start(self, number="7", ref="refs/heads/x", commit=HEAD, repo=FakeApi.repo):
+        api = FakeApi({"GET pulls/7": {"head": {"sha": HEAD, "repo": {"full_name": repo}}}})
+        return nm.started_for(api, {"inputs": {"pull_request": number}}, ref, commit)
+
+    def test_head_of_the_pull_request(self):
+        self.assertEqual(self.start(), 7)
+
+    def test_anything_else_is_refused(self):
+        for change in ({"number": ""}, {"number": "7/files"}, {"ref": REF}, {"commit": GROUP}, {"repo": "fork/x"}):
+            with self.assertRaises(RuntimeError, msg=change):
+                self.start(**change)
+
+
 class Pull(unittest.TestCase):
     def test_reports_the_verdict(self):
         api = FakeApi(answers())
@@ -73,7 +87,7 @@ class Pull(unittest.TestCase):
         for text in ("x [skip ci]", "[CI SKIP]", "a\n\n[no ci]", "[skip actions]", "[actions skip]",
                      "x\n\n\nskip-checks: true", "x\n\n\nskip-checks:true"):
             table = answers(**{f"GET compare/{BASE}...{HEAD}": commits("fine", text)})
-            self.assertFalse(nm.judge_pull(FakeApi(table), HEAD, None, BASE)[0], text)
+            self.assertFalse(nm.judge_pull(FakeApi(table), HEAD, 7, BASE)[0], text)
         table = answers(**{"GET pulls/7": {"title": "x [skip ci]"}})
         self.assertFalse(nm.judge_pull(FakeApi(table), HEAD, 7, BASE)[0])
         for text in ("skip ci", "about skip-checks: true words"):

@@ -58,7 +58,7 @@ jobs:
   report: # only for update-next, see below
     needs: [unit, e2e]
     if: always() && github.event_name == 'workflow_dispatch'
-    permissions: { contents: read, statuses: write }
+    permissions: { contents: read, pull-requests: read, statuses: write }
     uses: Tam-ma/.github/.github/workflows/report-checks.yml@COMMIT
     with:
       checks: | # every required check except "contains newest main"
@@ -170,5 +170,6 @@ GH_TOKEN=$(gh auth token) python3 scripts/show_settings.py owner/repository
 
 - The check in the queue is the real guard. The red mark on waiting pull requests only saves time.
 - After `update-next` has pushed, the pull request also shows a run that waits for approval. That is GitHub's normal guard for pushes made by a workflow. It blocks nothing. The checks that count are the ones `update-next` starts; GitHub doesn't count their job results for the pull request, so `report-checks.yml` repeats them as commit statuses.
+- These checks prevent mistakes. They can't stop someone with write access who changes the workflows themselves; that is what reviews are for.
 - A pull request from a fork gets no write token, so its check can't be reported. Use a branch in the repository.
 - Tests: `python3 -m unittest discover -s tests`

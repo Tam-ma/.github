@@ -3,12 +3,10 @@ import unittest
 import fake  # noqa: F401  (sets the path)
 from e2e_result import judge
 
-QUEUE = "refs/heads/gh-readonly-queue/main/pr-7-" + "a" * 40
-
 
 def queue(needs, jobs=("one", "two"), check=(True, "")):
     needs = {name: {"result": result} for name, result in needs.items()}
-    return judge("merge_group", QUEUE, list(jobs), needs, lambda: check)
+    return judge("merge_group", list(jobs), needs, lambda: check, None)
 
 
 class Result(unittest.TestCase):
@@ -30,9 +28,15 @@ class Result(unittest.TestCase):
         self.assertFalse(queue({"one": "success", "two": "success"}, check=(False, "main moved"))[0])
 
     def test_pull_request_is_green_without_asking(self):
-        for name in ("pull_request", "workflow_dispatch"):
-            self.assertTrue(judge(name, "refs/heads/x", [], {}, None)[0])
+        self.assertTrue(judge("pull_request", [], {}, None, None)[0])
 
-    def test_no_green_for_the_queue_by_another_event(self):
-        self.assertFalse(judge("workflow_dispatch", QUEUE, [], {}, None)[0])
-        self.assertFalse(judge("push", "refs/heads/main", [], {}, None)[0])
+    def test_started_by_hand_only_for_the_head_of_a_pull_request(self):
+        self.assertTrue(judge("workflow_dispatch", [], {}, None, lambda: 7)[0])
+
+        def refuse():
+            raise RuntimeError
+        with self.assertRaises(RuntimeError):
+            judge("workflow_dispatch", [], {}, None, refuse)
+
+    def test_other_events_are_red(self):
+        self.assertFalse(judge("push", [], {}, None, None)[0])

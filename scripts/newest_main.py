@@ -39,8 +39,7 @@ def judge_pull(api, head, number, main):
     if not contains(api, head, main):
         return False, "main has moved: merge main into this branch"
     texts = messages(api, main, head)
-    if number:
-        texts.append(api.get(f"pulls/{number}")["title"])
+    texts.append(api.get(f"pulls/{number}")["title"])
     if any(SKIP.search(text) for text in texts):
         return False, "a commit message or the title tells GitHub to skip checks"
     return True, f"contains main at {main[:7]}"
@@ -66,6 +65,18 @@ def judge_queue(api, ref, base, head):
 def judge_group(api, data):
     group = data["merge_group"]
     return judge_queue(api, group["head_ref"], group["base_sha"], group["head_sha"])
+
+
+def started_for(api, data, ref, commit):
+    """The pull request a run started by hand is for. The commit must be its head,
+    so that such a run can't report anything for a commit in the queue."""
+    number = str((data.get("inputs") or {}).get("pull_request") or "")
+    if QUEUE_REF.fullmatch(ref) or not number.isdecimal():
+        raise RuntimeError("start this on the branch of a pull request, with its number")
+    head = api.get(f"pulls/{number}")["head"]
+    if head["sha"] != commit or (head["repo"] or {}).get("full_name") != api.repo:
+        raise RuntimeError(f"this commit is not the head of pull request {number}")
+    return int(number)
 
 
 def set_status(api, commit, ok, reason):
@@ -115,9 +126,9 @@ def run():
     elif name == "pull_request":
         pull = data["pull_request"]
         ok, reason = check_pull(api, pull["head"]["sha"], pull["number"])
-    elif name == "workflow_dispatch" and not QUEUE_REF.fullmatch(os.environ["GITHUB_REF"]):
-        number = (data.get("inputs") or {}).get("pull_request")
-        ok, reason = check_pull(api, os.environ["GITHUB_SHA"], int(number) if number else None)
+    elif name == "workflow_dispatch":
+        commit = os.environ["GITHUB_SHA"]
+        ok, reason = check_pull(api, commit, started_for(api, data, os.environ["GITHUB_REF"], commit))
     else:
         ok, reason = False, f"unexpected event {name}"
     say(f"{'Yes' if ok else 'No'}: {reason}")
