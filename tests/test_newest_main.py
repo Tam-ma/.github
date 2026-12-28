@@ -36,6 +36,11 @@ class Queue(unittest.TestCase):
     def test_main_moved(self):
         self.assertFalse(self.judge({"GET git/ref/heads/main": {"object": {"sha": "d" * 40}}}))
 
+    def test_main_moving_while_the_queue_is_checked(self):
+        tips = iter([BASE, "d" * 40])
+        api = FakeApi(answers(**{"GET git/ref/heads/main": lambda: {"object": {"sha": next(tips)}}}))
+        self.assertEqual(nm.judge_queue(api, REF, BASE, GROUP), (False, nm.MOVED))
+
     def test_outdated_pull_request(self):
         self.assertFalse(self.judge({f"GET compare/{BASE}...{HEAD}": commits("x", behind=1)}))
 
@@ -104,7 +109,7 @@ class Pull(unittest.TestCase):
             f"GET compare/{BASE}...{'e' * 40}": (500, "broken"),
             f"GET compare/{BASE}...{'f' * 40}": commits("x", behind=2),
         }))
-        self.assertEqual(nm.mark_outdated(api, api.pages("pulls")), ([3], [1]))
+        self.assertEqual(nm.mark_outdated(api), ([3], [1]))
         self.assertEqual([api.states(sha * 40).get(nm.CONTEXT) for sha in "ef"], ["failure", "failure"])
         self.assertEqual(api.states(HEAD), {})
 
@@ -117,7 +122,7 @@ class Pull(unittest.TestCase):
             f"GET compare/{BASE}...{'e' * 40}": no_answer,
             f"GET compare/{BASE}...{'f' * 40}": commits("x", behind=2),
         }))
-        self.assertEqual(nm.mark_outdated(api, api.pages("pulls")), ([3], [1]))
+        self.assertEqual(nm.mark_outdated(api), ([3], [1]))
         self.assertEqual([api.states(sha * 40).get(nm.CONTEXT) for sha in "ef"], ["failure", "failure"])
 
     def test_an_empty_or_short_comparison_is_an_error(self):
@@ -201,7 +206,32 @@ class WholeRun(unittest.TestCase):
             if name == "merge_group":
                 self.assertEqual(api.statuses[GROUP][nm.CONTEXT]["description"], moved)
 
-    def test_the_queue_marks_the_pull_request_only_if_it_is_outdated(self):
-        api = self.api(**{f"GET git/commits/{GROUP}": {"tree": {"sha": "tree2"}}})
-        self.assertFalse(self.run_it(api, "merge_group"))
-        self.assertEqual(api.states(HEAD), {})
+    def queue_after_a_merge(self, pulls, **change):
+        """The queue check when main has moved on. pulls: the answers for the pull request, one after the other."""
+        pulls = iter(pulls)
+        api = self.api(**{"GET git/ref/heads/main": {"object": {"sha": "d" * 40}},
+                          "GET pulls/7": lambda: next(pulls), **change})
+        with mock.patch.object(nm, "say") as said:
+            self.assertFalse(self.run_it(api, "merge_group"))
+        self.assertEqual(api.statuses[GROUP][nm.CONTEXT]["description"], nm.MOVED)
+        self.assertIn(nm.MOVED, said.call_args[0][0])
+        return api
+
+    def test_the_queue_leaves_a_note_on_the_current_head_if_that_is_behind_main(self):
+        new = "e" * 40
+        for behind, states in ((1, {nm.CONTEXT: "failure"}), (0, {})):
+            api = self.queue_after_a_merge([{"head": {"sha": new}}], **{
+                f"GET compare/{'d' * 40}...{new}": commits("x", behind=behind)})
+            self.assertEqual((api.states(new), api.states(HEAD)), (states, {}))
+
+    def test_an_error_while_the_note_is_written_changes_nothing_else(self):
+        for change in ({"GET pulls/7": (500, "broken")}, {f"GET compare/{'d' * 40}...{HEAD}": (500, "broken")},
+                       {f"GET compare/{'d' * 40}...{HEAD}": commits("x", behind=1), f"POST statuses/{HEAD}": (500, "")}):
+            api = self.queue_after_a_merge([{"head": {"sha": HEAD}}], **change)
+            self.assertEqual(api.states(HEAD), {}, change)
+
+    def test_an_error_in_the_queue_check_leaves_the_pull_request_alone(self):
+        api = self.api(**{f"GET git/commits/{GROUP}": (500, "broken")})
+        with self.assertRaises(RuntimeError):
+            self.run_it(api, "merge_group")
+        self.assertEqual((api.states(GROUP), api.states(HEAD)), ({nm.CONTEXT: "failure"}, {}))

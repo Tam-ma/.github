@@ -236,11 +236,12 @@ class Finish(ReleaseCase):
         outputs = {"proceed": proceed, "attempt": "1", "commit": commit, "live": live, "going_back": str(back).lower()}
         needs = {"start": {"result": start, "outputs": outputs if start == "success" else {}}}
         needs.update({name: {"result": result, "outputs": {}} for name, result in results.items()})
-        return self.step("finish", api, TAG=tag, JOBS=jobs, NEEDS=json.dumps(needs), PROCEED=proceed,
+        return self.step("finish", api, TAG=tag, JOBS=jobs, NEEDS=json.dumps(needs),
                          GOING_BACK=str(back).lower(), GITHUB_RUN_ATTEMPT=attempt)[0]
 
     def test_good(self):
         api = Hub("v1.0.1")
+        api.runs.clear()  # finish asks for no run
         self.assertTrue(self.finish(api, deploy="success"))
         self.assertEqual((api.live(), api.open_kinds()), (["v1.0.3"], []))
 
@@ -259,6 +260,14 @@ class Finish(ReleaseCase):
         api = Hub()
         self.assertFalse(self.finish(api, start="failure", proceed="", deploy="skipped"))
         self.assertEqual(api.open_kinds(), [FAILED])
+
+    def test_the_answer_of_start_is_true_or_false(self):
+        for answer in ("", "True", "no", None):
+            for result in ("success", "skipped"):
+                api = Hub("v1.0.1")
+                api.begin("v1.0.3")
+                self.assertFalse(self.finish(api, proceed=answer, deploy=result), (answer, result))
+                self.assertEqual((api.live(), api.open_kinds()), (["v1.0.1"], [FAILED]), (answer, result))
 
     def test_a_start_that_broke_off_after_its_record_is_a_failure(self):
         api = Hub("v1.0.1")

@@ -61,6 +61,9 @@ def differences(api, wanted):
             expect(f"main, required check {name!r}", "required", "not required")
         else:
             expect(f"main, required check {name!r}, app", ACTIONS_APP, checks[name])
+    for name in checks:
+        if name not in wanted["required checks"]:
+            expect(f"main, required check {name!r}", "not in the list", "required")
 
     entries, rulesets = api.pages("rulesets"), {rule["ruleset_id"]: None for rule in rules}
     for title, target, ref in (("branches", "branch", "refs/heads/v*"), ("tags", "tag", "refs/tags/v*")):

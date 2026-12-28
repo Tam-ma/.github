@@ -60,6 +60,14 @@ class Settings(unittest.TestCase):
             self.assertIn(part, text)
         self.assertTrue(all("differs from wanted" in line for line in found), found)
 
+    def test_a_required_check_that_is_not_in_the_list_is_named(self):
+        table = good()
+        table["GET rules/branches/main"][4]["parameters"]["required_status_checks"].append(
+            {"context": "old check", "integration_id": 15368})
+        found, _ = self.compare(table)
+        self.assertEqual(len(found), 1)
+        self.assertIn("old check", found[0])
+
     def test_bypass_list_that_can_not_be_read(self):
         table = good()
         del table["GET rulesets/2"]["bypass_actors"]

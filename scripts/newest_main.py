@@ -65,6 +65,8 @@ def judge_queue(api, ref, base, head):
         return False, "the queue's content differs from the checked pull request"
     if any(SKIP.search(text) for text in messages(api, base, head)):
         return False, "the commit message tells GitHub to skip checks"
+    if main_tip(api) != base:  # once more, right before the green answer
+        return False, MOVED
     return True, f"same content as pull request {match[1]}, main unchanged"
 
 
@@ -81,7 +83,7 @@ def write(api, commit, state, reason):
 
 @contextmanager
 def failure_on_error(api, commit):
-    """Try to turn an error into a red check. If that fails too, the check stays as it is."""
+    """On an error, try to write a failure, then raise the error again."""
     try:
         yield
     except Exception:
@@ -110,10 +112,10 @@ def check_pull(api, head, number):
     return False, reason
 
 
-def mark_outdated(api, pulls):
-    """Turn the check red on each of these pull requests that doesn't contain the newest main."""
+def mark_outdated(api):
+    """Turn the check red on every open pull request without the newest main."""
     main, marked, failed = main_tip(api), [], []
-    for pull in pulls:
+    for pull in api.pages("pulls?state=open&base=main"):
         head = pull["head"]["sha"]
         try:
             with failure_on_error(api, head):
@@ -126,10 +128,20 @@ def mark_outdated(api, pulls):
     return marked, failed
 
 
+def leave_note(api, ref):
+    """Say it on the pull request too, if its current head is behind main. The verdict doesn't depend on this."""
+    try:
+        head = api.get(f"pulls/{QUEUE_REF.fullmatch(ref)[1]}")["head"]["sha"]
+        if not contains(api, head, main_tip(api)):
+            write(api, head, "failure", MOVED)
+    except Exception as error:
+        print(f"No note on the pull request: {error}")
+
+
 def run():
     api, name, data = Api(), os.environ["GITHUB_EVENT_NAME"], event()
     if name == "push":
-        marked, failed = mark_outdated(api, api.pages("pulls?state=open&base=main"))
+        marked, failed = mark_outdated(api)
         say(f"Outdated pull requests: {marked or 'none'}. With an error: {failed or 'none'}.")
         if marked:
             say(f"For the outdated ones: {MOVED}")
@@ -140,9 +152,6 @@ def run():
             write(api, commit, "pending", "being checked")
             ok, reason = judge_group(api, data)
             write(api, commit, "success" if ok else "failure", reason)
-            if reason == MOVED:  # the queue lets go of it, so the pull request itself says why
-                number = QUEUE_REF.fullmatch(data["merge_group"]["head_ref"])[1]
-                mark_outdated(api, [api.get(f"pulls/{number}")])
     elif name == "pull_request":
         commit = data["pull_request"]["head"]["sha"]
         with failure_on_error(api, commit):
@@ -150,6 +159,8 @@ def run():
     else:
         raise RuntimeError(f"unexpected event {name}")
     say(f"{'Yes' if ok else 'No'}: {reason}")
+    if name == "merge_group" and reason == MOVED:
+        leave_note(api, data["merge_group"]["head_ref"])
     return ok
 
 

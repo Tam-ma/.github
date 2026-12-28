@@ -45,11 +45,12 @@ jobs:
     permissions: { contents: read, pull-requests: read }
     uses: Tam-ma/.github/.github/workflows/e2e-result.yml@COMMIT
     with:
-      jobs: newest-main browser # every e2e job, once more by name
+      jobs: browser # every e2e job, once more by name; newest-main only in needs
       needs: ${{ toJSON(needs) }}
 ```
 
 - Give this workflow no path filter.
+- The first job must be named `newest-main`. `e2e` waits for it and checks it on its own; `jobs` names at least one e2e job.
 - An e2e job has no `continue-on-error`, so its result is the real one.
 - List the jobs that run the tests themselves, not a job that calls another workflow.
 
@@ -87,7 +88,7 @@ on:
         default: false
 concurrency:
   group: release
-  queue: max # one after the other, and no waiting release is thrown away
+  queue: max # one after the other; up to 100 wait
 permissions: {}
 jobs:
   start:
@@ -113,7 +114,7 @@ jobs:
   finish:
     needs: [start, deploy] # all jobs of the release
     if: always()
-    permissions: { actions: read, contents: read, deployments: write, issues: write }
+    permissions: { contents: read, deployments: write, issues: write }
     uses: Tam-ma/.github/.github/workflows/release-finish.yml@COMMIT
     with:
       tag: ${{ inputs.tag }}
@@ -174,11 +175,13 @@ How required checks are set up for the queue:
 
 ## When main has moved
 
-A pull request contains the newest `main` before it enters the queue. Any change of `main` sends it back: its check `contains newest main` turns red, also if the queue has already taken it. The status on the pull request and the summary of the job say what to do:
+A pull request contains the newest `main` before it enters the queue. If `main` changes after that, the pull request goes back: the check `contains newest main` in the queue is red. Its status and the summary of the job say what to do, and a note on the pull request normally says the same:
 
 > main has moved: merge main into this branch, push, and queue it again
 
-Whoever works on the pull request does this, a person or an agent; nothing merges `main` into it by itself. After the push all checks run again for the new content. The check in the queue decides; the red mark on waiting pull requests is an early notice.
+Whoever works on the pull request does this, a person or an agent; nothing merges `main` into it by itself. After the push all checks run again for the new content.
+
+The mark on a pull request is a note; the check in the queue decides. The mark may be out of date for a moment when runs overlap or a write fails; the queue checks again.
 
 ## Releases
 

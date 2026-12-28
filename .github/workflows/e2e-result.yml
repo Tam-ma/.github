@@ -4,11 +4,11 @@ on:
   workflow_call:
     inputs:
       jobs:
-        description: The names of all e2e jobs, separated by spaces
+        description: The names of all e2e jobs, separated by spaces, without newest-main
         required: true
         type: string
       needs:
-        description: Always "toJSON(needs)" of the calling job
+        description: Always "toJSON(needs)" of the calling job; it waits for newest-main and all e2e jobs
         required: true
         type: string
 

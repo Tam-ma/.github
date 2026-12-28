@@ -8,11 +8,17 @@ from common import Api, event, say
 from newest_main import judge_group
 
 
+GUARD = "newest-main"
+
+
 def problems(jobs, needs):
-    """What is wrong with the e2e jobs. jobs: expected names; needs: GitHub's results."""
+    """What is wrong with the e2e jobs. jobs: expected names; needs: GitHub's results,
+    with the guard job."""
     if not jobs:
         return ["no e2e job is listed"]
-    results = {name: "missing" for name in jobs}
+    if GUARD in jobs:
+        return [f"{GUARD} is not an e2e job: it belongs into needs, not into the list"]
+    results = {name: "missing" for name in [GUARD, *jobs]}
     results.update({name: job.get("result") or "missing" for name, job in needs.items()})
     return [f"{name}: {result}" for name, result in results.items() if result != "success"]
 

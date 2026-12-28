@@ -53,5 +53,13 @@ class Readme(unittest.TestCase):
         self.assertIn("deployments: write", self.job_block("start"))
         self.assertIn("deployments: write", job("release-start"))
 
+    def test_the_last_job_of_a_release_reads_no_runs(self):
+        self.assertNotIn("actions: ", self.job_block("finish"))
+        self.assertNotIn("actions: ", job("release-finish"))
+
+    def test_the_guard_job_is_needed_and_not_listed(self):
+        self.assertIn("needs: [newest-main, browser]", self.job_block("e2e"))
+        self.assertRegex(self.job_block("e2e"), r"jobs: browser\b")
+
     def test_deploy_checks_out_the_commit_from_start(self):
         self.assertIn("ref: ${{ needs.start.outputs.commit }}", read("README.md"))

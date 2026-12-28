@@ -166,7 +166,10 @@ def outcome(jobs, needs):
         return "bad", f"the job {START!r} did not succeed"
     if not jobs or START in jobs:
         return "bad", f"the list of expected jobs must name the release jobs, without {START!r}"
-    proceed = needs[START]["outputs"].get("proceed") == "true"
+    answer = (needs[START].get("outputs") or {}).get("proceed")
+    if answer not in ("true", "false"):
+        return "bad", f"the job {START!r} gave no answer"
+    proceed = answer == "true"
     wanted = "success" if proceed else "skipped"
     wrong = [f"{name}: missing" for name in jobs if name not in results]
     wrong += [f"{name}: not in the list" for name in results if name not in jobs]
