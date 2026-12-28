@@ -11,8 +11,14 @@
       "max_entries_to_merge": [1]
     }
   },
-  "required checks": ["contains newest main", "e2e / result"],
+  "optional on main": [
+    "require_code_owner_review",
+    "require_last_push_approval",
+    "dismiss_stale_reviews_on_push"
+  ],
+  "required checks": ["contains newest main", "e2e / result", "unit"],
   "rules on v* tags": ["deletion", "update"],
+  "rules on v* branches": ["creation"],
   "environment": {"name": "production", "allowed": ["branch main"]},
   "workflow token": {
     "default_workflow_permissions": "read",

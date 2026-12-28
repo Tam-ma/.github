@@ -7,6 +7,10 @@ on:
         description: File with the patterns of files that are not live
         default: .github/not-live.txt
         type: string
+      release-workflow:
+        description: File name of the release workflow
+        default: release.yml
+        type: string
       grace-minutes:
         description: How long a change may take from main to live
         default: 120
@@ -26,17 +30,19 @@ jobs:
       group: shared-live-check-${{ inputs.live-name }}
       queue: max
     permissions:
+      actions: read
       contents: read
       deployments: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: refs/heads/main
           path: repo
           fetch-depth: 0
           fetch-tags: true
-          filter: blob:none # git fetches single files later, so it keeps the read access
+          filter: blob:none
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -48,5 +54,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOT_LIVE: ${{ inputs.not-live }}
+          RELEASE_WORKFLOW: ${{ inputs.release-workflow }}
           GRACE_MINUTES: ${{ inputs.grace-minutes }}
           LIVE_NAME: ${{ inputs.live-name }}

@@ -1,4 +1,5 @@
 """Small helpers shared by the scripts: GitHub API, git, version tags, output."""
+import base64
 import json
 import os
 import re
@@ -63,8 +64,18 @@ class Api:
 
 
 def git(*args, cwd="."):
+    """Run git. With GH_TOKEN it may fetch file contents that the checkout left out."""
+    env = dict(os.environ)
+    if token := env.get("GH_TOKEN"):
+        server = env.get("GITHUB_SERVER_URL", "https://github.com")
+        access = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0=f"http.{server}/.extraheader",
+            GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {access}",
+        )
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, stdout=subprocess.PIPE, text=True
+        ["git", *args], cwd=cwd, env=env, check=True, stdout=subprocess.PIPE, text=True
     ).stdout
 
 
@@ -74,12 +85,29 @@ def tag_number(tag):
     return int(match[1]) if match else None
 
 
+def tag_ref(tag):
+    return f"refs/tags/{tag}"
+
+
+def tag_commit(tag, cwd="."):
+    return git("rev-parse", "--verify", f"{tag_ref(tag)}^{{commit}}", cwd=cwd).strip()
+
+
 def tags_on(commit, cwd="."):
-    """The version tags that are part of this commit's history, oldest first."""
+    """The version tags that are part of this commit's history, oldest first.
+
+    The number of a version tag is the number of commits up to it. Others are ignored.
+    """
     if git("rev-parse", "--is-shallow-repository", cwd=cwd).strip() != "false":
         raise RuntimeError("the full history is needed")
     tags = git("tag", "--merged", commit, "--list", "v1.0.*", cwd=cwd).split()
-    return sorted((tag for tag in tags if tag_number(tag)), key=tag_number)
+    found, ignored = [], []
+    for tag in tags:
+        count = git("rev-list", "--count", tag_ref(tag), "--", cwd=cwd).strip()
+        (found if tag == f"v1.0.{count}" else ignored).append(tag)
+    if ignored:
+        print(f"Ignored, the number is not the number of commits: {', '.join(ignored)}")
+    return sorted(found, key=tag_number)
 
 
 def event():

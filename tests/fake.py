@@ -65,19 +65,25 @@ class GitCase(unittest.TestCase):
 
 
 class Hub(FakeApi):
-    """A stand-in that remembers deployment records and issues."""
+    """A stand-in that remembers deployment records, issues and runs."""
+
+    RUNS = f"https://example.invalid/{FakeApi.repo}/actions/runs"
 
     def __init__(self, *live, broken_status=False):
         super().__init__()
         self.records, self.issues, self.broken_status = [], [], broken_status
+        self.run = {"path": ".github/workflows/release.yml", "event": "workflow_dispatch",
+                    "head_branch": "main", "head_sha": "main", "repository": {"full_name": self.repo}}
+        self.runs = {"1": self.run}
         for tag in live:
             self.record(tag, "success")
 
-    def record(self, tag, *states):
+    def record(self, tag, *states, url=f"{RUNS}/1"):
         """A record; states are its statuses, oldest first."""
         if "success" in states:
             self.retire()
-        self.records.append({"id": len(self.records) + 1, "ref": tag, "states": list(states)})
+        self.records.append({"id": len(self.records) + 1, "ref": tag, "payload": {"tag": tag},
+                             "states": list(states), "url": url})
 
     def retire(self):
         """GitHub sets earlier records to inactive when a new one succeeds."""
@@ -85,24 +91,36 @@ class Hub(FakeApi):
             if record["states"][-1:] == ["success"]:
                 record["states"].append("inactive")
 
+    def live(self):
+        return [entry["payload"]["tag"] for entry in self.records if entry["states"][-1:] == ["success"]]
+
     def open_kinds(self):
         return [issue["body"].split("<!-- ")[-1].split(" ")[0] for issue in self.issues if issue["state"] == "open"]
 
     def call(self, method, path, body=None, allow=()):
         parts = path.split("?")[0].split("/")
+        if parts[:2] == ["actions", "runs"]:
+            if parts[2] in self.runs:
+                return 200, self.runs[parts[2]]
+            if 404 in allow:
+                return 404, ""
+            raise RuntimeError("no such run")
         if parts[0] == "deployments":
             if len(parts) == 3:
-                states = self.records[int(parts[1]) - 1]["states"]
+                record = self.records[int(parts[1]) - 1]
                 if method == "GET":
-                    return 200, [{"id": n, "state": state} for n, state in enumerate(states)]
+                    return 200, [{"id": n, "state": state, "log_url": record["url"]}
+                                 for n, state in enumerate(record["states"])]
                 if self.broken_status:
                     raise RuntimeError("no status")
                 self.retire()
-                states.append(body["state"])
+                record["states"].append(body["state"])
+                record["url"] = body["log_url"]
                 return 201, {}
             if method == "GET":
-                return 200, [{"id": entry["id"], "ref": entry["ref"]} for entry in self.records]
+                return 200, [{name: entry[name] for name in ("id", "ref", "payload")} for entry in self.records]
             self.record(body["ref"])
+            self.records[-1]["payload"] = body.get("payload", {"tag": body["ref"]})
             return 201, {"id": len(self.records)}
         if parts[0] == "issues":
             if method == "GET":

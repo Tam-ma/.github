@@ -6,7 +6,7 @@ Reusable workflows for repositories that merge through GitHub's merge queue and 
 |---|---|
 | `newest-main.yml` | The check **contains newest main**. On a pull request: does it contain the newest `main`? After a merge: turns red on every open pull request that is now outdated. In the queue: fails unless `main` is unchanged and the queue's content is exactly the checked pull request. |
 | `e2e-result.yml` | The check **e2e / result**. Always reports. Green on a pull request ("runs in the merge queue"). In the queue it repeats the queue check itself and is green only if every listed job succeeded. |
-| `tag.yml` | After a merge: sets `v1.0.<number of commits on main>` and starts the release workflow. Works one after the other and always on the newest `main`. No tag if only files changed that are not live. |
+| `tag.yml` | After a merge: sets `v1.0.<number of commits on main>` and starts the release workflow. Works one after the other and always on the newest `main`. Only tags whose number is the commit count count as version tags. No tag if only files changed that are not live. |
 | `release-start.yml` | May this tag be released now? An older tag, or the one that is already live, does nothing and is green. Going back needs a tag that was live before. |
 | `release-finish.yml` | Records what was released. Red if a release failed or an expected job is missing. Opens an issue for a failed release and closes it after a good release of the newest tag. |
 | `live-check.yml` | Regular check that `main` is live. Has its own issue, which also closes by itself. |
@@ -112,7 +112,7 @@ concurrency:
 permissions: {}
 jobs:
   start:
-    permissions: { contents: read, deployments: read }
+    permissions: { actions: read, contents: read, deployments: read }
     uses: Tam-ma/.github/.github/workflows/release-start.yml@COMMIT
     with:
       tag: ${{ inputs.tag }}
@@ -122,12 +122,19 @@ jobs:
     needs: start
     if: needs.start.outputs.proceed == 'true' && needs.start.outputs.attempt == github.run_attempt
     environment: production
-    # ... check out ref: ${{ inputs.tag }}
+    permissions: { contents: read }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@FULL_COMMIT
+        with:
+          ref: ${{ needs.start.outputs.commit }}
+          persist-credentials: false
+      # ...
 
   finish:
     needs: [start, deploy] # all jobs of the release
     if: always()
-    permissions: { contents: read, deployments: write, issues: write }
+    permissions: { actions: read, contents: read, deployments: write, issues: write }
     uses: Tam-ma/.github/.github/workflows/release-finish.yml@COMMIT
     with:
       tag: ${{ inputs.tag }}
@@ -136,8 +143,9 @@ jobs:
 ```
 
 - The first job must be named `start`. Every other release job needs the same `if:` as `deploy`.
+- Check out the commit that `start` gives out.
 - `finish` compares the results with the list `jobs`. A job that is missing, not in the list or not successful makes the release bad. A part with nothing to do ends green; it is not skipped.
-- **Always use "Re-run all jobs", never "Re-run failed jobs".** A partial re-run would use the old answer of `start`, although a newer release may be live. `finish` is then red, records nothing and says so.
+- **Always use "Re-run all jobs", never "Re-run failed jobs".** The answer of `start` holds for one attempt of the run. After a partial re-run `finish` is red and records nothing.
 
 **4. `.github/workflows/live-check.yml`**
 
@@ -150,9 +158,11 @@ on:
 permissions: {}
 jobs:
   live:
-    permissions: { contents: read, deployments: read, issues: write }
+    permissions: { actions: read, contents: read, deployments: read, issues: write }
     uses: Tam-ma/.github/.github/workflows/live-check.yml@COMMIT
 ```
+
+If the release workflow has another file name than `release.yml`, give it here and in `tag.yml` as `release-workflow`.
 
 **5. `.github/not-live.txt`** lists the files that are **not** live. Every other file counts as live, also one nobody thought of. A change of the list itself counts as live, and a file is only not live if both the old and the new list say so. `*` stays inside a folder, `**` crosses folders, `docs/` is everything below `docs`.
 
@@ -162,27 +172,45 @@ docs/
 tests/
 ```
 
-**6. Settings.** On `main`: a merge queue that takes one pull request at a time, and the required checks `contains newest main` and `e2e / result`, both from GitHub Actions. The name `e2e / result` is "calling job / job in the shared workflow", so the calling job must be named `e2e`. Tags `v*` can't be moved or deleted. The environment `production` allows only `main`. This shows what differs and changes nothing:
+**6. Settings.**
+
+- `main`: a merge queue that takes one pull request at a time, and an empty bypass list.
+- Required checks on `main`, each from GitHub Actions: `contains newest main`, `e2e / result` and **every check in the list of the job `report`**, here `unit`. The name `e2e / result` is "calling job / job in the shared workflow", so the calling job must be named `e2e`.
+- Tags `v*` can't be moved or deleted. No branch may be created with a name `v*`.
+- The environment `production` allows only `main`.
+
+This shows what differs and changes nothing. If the required checks have other names than here, keep your own copy of `scripts/wanted-settings.json` and give it as a second argument.
 
 ```sh
 GH_TOKEN=$(gh auth token) python3 scripts/show_settings.py owner/repository
 ```
+
+How a required check behaves in the queue:
+
+| In the queue | GitHub's answer | So |
+|---|---|---|
+| The job is skipped by its own `if:` | counts as passed | right for fast checks: the queue lands exactly the content they passed on |
+| The job is skipped because a job in `needs` failed | counts as passed | a required job with `needs` has `if: always()` and looks at the results itself, like `e2e` |
+| Its workflow doesn't run for `merge_group` | stays pending and holds up the queue | every workflow with a required check has `merge_group:` under `on:` and no path or branch filter |
 
 **7. First set-up.** The first tag is always made, whatever changed: it is the starting point, and its release records the first live version. Until then the live check has nothing to compare with and opens its issue after the waiting time.
 
 ## Releases
 
 - **What the record means.** Each release that finished is recorded as a deployment. It says what was released, not whether production is healthy. Checking that is the job of your own release jobs. A record whose success could not be written doesn't count; "Re-run all jobs" completes it.
-- **A missed start.** If the tag job fails, run it again, or wait for the next merge: it compares with the last tag, so nothing gets lost. If the tag is there but its release never ran, start the release workflow by hand on `main` with that tag. The live check finds both cases. It waits (120 minutes, `grace-minutes`) from the first merge that made `main` differ from what is live, so later merges don't restart the wait. Before the first release it counts from the newest commit that changed something live, and it opens its issue also if there is no tag and no record at all.
-- **Going back** releases an earlier tag again. Start the release workflow on `main` with that tag and `going_back`. It is also the way after a release that failed halfway, with the tag that was live before it. `main` stays as it is, so the live check opens its issue, and an issue for a failed release stays open until the newest tag is released well. The next merge with a live change releases `main` again, so the fault must be fixed or reverted there first.
+- **Which records count.** The success of a record points to its run, and that must be a run of the release workflow on `main`. A record counts as long as GitHub keeps that run. While the newest record doesn't count, the live check says that what is live can't be confirmed, and opens its issue.
+- **A missed start.** If the tag job fails, run it again, or wait for the next merge: it compares with the last tag, so nothing gets lost. If the tag is there but its release never ran, start the release workflow by hand on `main` with that tag. The live check finds both cases. It waits (120 minutes, `grace-minutes`) from the first merge that made `main` differ from what is live, so later merges don't restart the wait. If `main` has the same files as what is live but a newer tag was never released, it counts from the first live change after the live tag. Before the first release it counts from the newest commit that changed something live, and it opens its issue also if there is no tag and no record at all.
+- **Going back** releases an earlier tag again. Start the release workflow on `main` with that tag and `going_back`. It is also the way after a release that failed halfway, with the tag that was live before it. `main` stays as it is, so the live check opens its issue, and an issue for a failed release stays open until the newest tag is released well. Going back never closes it, whatever tag it goes to. The next merge with a live change releases `main` again, so the fault must be fixed or reverted there first.
 - **Waiting releases.** With `queue: max` at most 100 runs wait; GitHub cancels any more. The same holds for the tag jobs.
 
 ## Good to know
 
 - In the merge queue's settings, the limit for merging is not the limit for building. "Maximum pull requests to merge" only says how many land together. For one at a time, "Build concurrency" must be 1 as well.
-- The check in the queue is the real guard. The red mark on waiting pull requests only saves time.
-- `update-next` does not put anything in the queue. A pull request queued with the normal workflow token gets no queue run, and it holds up the queue until the time limit or until someone takes it out. In a trial with a limit of 5 minutes it was still there after almost 7 and was then taken out by hand. A person or another tool has to queue pull requests.
-- After `update-next` has pushed, the pull request also shows a run that waits for approval. That is GitHub's normal guard for pushes made by a workflow. It blocks nothing. The checks that count are the ones `update-next` starts; GitHub doesn't count their job results for the pull request, so `report-checks.yml` repeats them as commit statuses.
-- These checks prevent mistakes. They can't stop someone with write access who changes the workflows themselves; that is what reviews are for.
-- A pull request from a fork gets no write token, so its check can't be reported. Use a branch in the repository.
+- The check in the queue decides. The red mark on waiting pull requests is an early notice.
+- Put pull requests in the queue as a person or with an app's token. `update-next` doesn't queue anything.
+- After `update-next` has pushed, the pull request also shows a run that waits for approval. The checks that count are the ones `update-next` starts; `report-checks.yml` repeats their results as commit statuses.
+- Use branches in the repository. The checks can't be reported for a pull request from a fork.
+- Jobs that run a repository's own code get no write access to statuses, checks, deployments or contents.
+- Release secrets belong in the environment, not in the repository.
+- Changes to workflow files get a review of their own.
 - Tests: `python3 -m unittest discover -s tests`

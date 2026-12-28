@@ -58,7 +58,7 @@ class StartedByHand(unittest.TestCase):
         self.assertEqual(self.start(), 7)
 
     def test_anything_else_is_refused(self):
-        for change in ({"number": ""}, {"number": "7/files"}, {"ref": REF}, {"commit": GROUP}, {"repo": "fork/x"},
+        for change in ({"number": ""}, {"number": "7/files"}, {"number": "\uff17"}, {"ref": REF}, {"commit": GROUP}, {"repo": "fork/x"},
                        {"state": "closed"}, {"base": "other"}):
             with self.assertRaises(RuntimeError, msg=change):
                 self.start(**change)
@@ -84,6 +84,13 @@ class Pull(unittest.TestCase):
         }))
         self.assertFalse(nm.check_pull(api, HEAD, 7)[0])
         self.assertEqual([body["state"] for _, _, body in api.sent], ["success", "failure"])
+
+    def test_red_is_the_last_word_if_main_keeps_moving(self):
+        tips = (f"{n:040x}" for n in range(1, 99))
+        api = FakeApi(answers(**{"GET git/ref/heads/main": lambda: {"object": {"sha": next(tips)}}}))
+        api.answers.update({f"GET compare/{n:040x}...{HEAD}": commits("x") for n in range(1, 99)})
+        self.assertFalse(nm.check_pull(api, HEAD, 7)[0])
+        self.assertEqual(api.sent[-1][2]["state"], "failure")
 
     def test_skip_words(self):
         for text in ("x [skip ci]", "[CI SKIP]", "a\n\n[no ci]", "[skip actions]", "[actions skip]",

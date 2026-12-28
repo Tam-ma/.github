@@ -1,12 +1,12 @@
 """After a merge: set the version tag and start the release, if something live changed.
 
 These jobs run one after the other and always look at the newest main, not at the
-commit that started them. A late job then can't tag a change that is already undone.
+commit that started them. The tag stands for the state of main at that moment.
 """
 import os
 import sys
 
-from common import Api, git, output, say, tag_number, tags_on
+from common import Api, git, output, say, tag_ref, tags_on
 from live_files import live_changes
 
 
@@ -17,9 +17,7 @@ def next_tag(commit, list_path, cwd="."):
     tags = tags_on(commit, cwd)
     if tag in tags or not tags:
         return tag, "this commit already has its tag" if tags else "the first tag, the starting point"
-    if tag_number(tags[-1]) > tag_number(tag):
-        raise RuntimeError(f"{tags[-1]} is already higher than {tag}")
-    changed = live_changes(tags[-1], commit, list_path, cwd)
+    changed = live_changes(tag_ref(tags[-1]), commit, list_path, cwd)
     if not changed:
         return None, f"nothing live changed since {tags[-1]}"
     return tag, f"{len(changed)} live files changed since {tags[-1]}"
@@ -29,7 +27,7 @@ def set_tag(api, tag, commit):
     """Create the tag. An existing one is never moved."""
     status, found = api.call("GET", f"git/ref/tags/{tag}", allow=(404,))
     if status == 404:
-        api.call("POST", "git/refs", {"ref": f"refs/tags/{tag}", "sha": commit})
+        api.call("POST", "git/refs", {"ref": tag_ref(tag), "sha": commit})
     elif found["object"]["sha"] != commit:
         raise RuntimeError(f"{tag} already exists on another commit")
 
@@ -46,7 +44,7 @@ def run():
         api.call(
             "POST",
             f"actions/workflows/{os.environ['RELEASE_WORKFLOW']}/dispatches",
-            {"ref": "main", "inputs": {"tag": tag}},
+            {"ref": "refs/heads/main", "inputs": {"tag": tag}},
         )
     output(tag=tag or "")
     say(f"{tag or 'No tag'}: {reason}")

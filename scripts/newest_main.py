@@ -68,10 +68,9 @@ def judge_group(api, data):
 
 
 def started_for(api, data, ref, commit):
-    """The pull request a run started by hand is for. The commit must be its head,
-    so that such a run can't report anything for a commit in the queue."""
+    """The pull request a run started by hand is for. The commit must be its head."""
     number = str((data.get("inputs") or {}).get("pull_request") or "")
-    if QUEUE_REF.fullmatch(ref) or not number.isdecimal():
+    if QUEUE_REF.fullmatch(ref) or not re.fullmatch("[0-9]+", number):
         raise RuntimeError("start this on the branch of a pull request, with its number")
     pull = api.get(f"pulls/{number}")
     head = pull["head"]
@@ -92,14 +91,16 @@ def set_status(api, commit, ok, reason):
 
 
 def check_pull(api, head, number):
-    """Judge and report. Repeat if main moved meanwhile, so no old green stays."""
+    """Judge and report. Repeat if main moved meanwhile. The last word is about the newest main."""
     for _ in range(5):
         main = main_tip(api)
         ok, reason = judge_pull(api, head, number, main)
         set_status(api, head, ok, reason)
         if main_tip(api) == main:
             return ok, reason
-    raise RuntimeError("main keeps moving")
+    reason = "main keeps moving: run this check again"
+    set_status(api, head, False, reason)
+    return False, reason
 
 
 def mark_outdated(api):

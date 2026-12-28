@@ -1,6 +1,9 @@
 """Show which settings of a repository differ from the wanted ones. Changes nothing.
 
-Usage: GH_TOKEN=$(gh auth token) python3 scripts/show_settings.py owner/repository
+Usage: GH_TOKEN=$(gh auth token) python3 scripts/show_settings.py owner/repository [wanted.json]
+
+Without a file, scripts/wanted-settings.json is used. A repository whose required
+checks have other names keeps its own copy.
 """
 import json
 import os
@@ -13,24 +16,28 @@ ACTIONS_APP = 15368
 
 
 def differences(api, wanted):
-    """Return the differences as lines of text. Only reads."""
-    found = []
+    """Return (differences, optional settings that are off), each as lines of text. Only reads."""
+    found, optional = [], []
 
     def expect(name, want, have):
         if want != have:
-            found.append(f"{name}: wanted {want}, is {have}")
+            found.append(f"{name}: differs from wanted ({want}), is {have}")
 
+    rules = api.pages("rules/branches/main")
     active = {}
-    for rule in api.pages("rules/branches/main"):
+    for rule in rules:
         active.setdefault(rule["type"], []).append(rule.get("parameters") or {})
     for kind, settings in wanted["rules on main"].items():
         if kind not in active:
-            found.append(f"main, rule {kind}: missing")
+            expect(f"main, rule {kind}", "on", "off")
             continue
         for name, allowed in settings.items():
             for rule in active[kind]:
                 if rule.get(name) not in allowed:
-                    found.append(f"main, {kind}, {name}: wanted {allowed}, is {rule.get(name)}")
+                    expect(f"main, {kind}, {name}", " or ".join(map(str, allowed)), rule.get(name))
+    for name in wanted["optional on main"]:
+        if not any(rule.get(name) for rule in active.get("pull_request", [])):
+            optional.append(f"main, pull_request, {name}: off")
 
     checks = {
         check["context"]: check.get("integration_id")
@@ -39,25 +46,38 @@ def differences(api, wanted):
     }
     for name in wanted["required checks"]:
         if name not in checks:
-            found.append(f"main, required check {name!r}: missing")
+            expect(f"main, required check {name!r}", "required", "not required")
         else:
             expect(f"main, required check {name!r}, app", ACTIONS_APP, checks[name])
 
-    kinds = set()
+    # GitHub answers for a branch name that doesn't exist, too.
+    names = api.pages("rules/branches/v1.0.1")
+    for kind in wanted["rules on v* branches"]:
+        if kind not in {rule["type"] for rule in names}:
+            expect(f"branches v*, rule {kind}", "on", "off")
+
+    kinds, rulesets = set(), {rule["ruleset_id"]: None for rule in rules + names}
     for entry in api.pages("rulesets"):
         if entry["target"] == "tag" and entry["enforcement"] == "active":
             ruleset = api.get(f"rulesets/{entry['id']}")
-            names = ruleset["conditions"]["ref_name"]
-            if {"refs/tags/v*", "~ALL"} & set(names["include"]) and not names["exclude"]:
+            refs = ruleset["conditions"]["ref_name"]
+            if {"refs/tags/v*", "~ALL"} & set(refs["include"]) and not refs["exclude"]:
                 kinds |= {rule["type"] for rule in ruleset["rules"]}
+                rulesets[entry["id"]] = ruleset
     for kind in wanted["rules on v* tags"]:
         if kind not in kinds:
-            found.append(f"tags v*, rule {kind}: missing")
+            expect(f"tags v*, rule {kind}", "on", "off")
+
+    for number, ruleset in rulesets.items():
+        ruleset = ruleset or api.get(f"rulesets/{number}")
+        actors = ruleset.get("bypass_actors")
+        expect(f"ruleset {ruleset['name']!r}, bypass list", "empty", "empty" if actors == [] else "not readable"
+               if actors is None else ", ".join(f"{actor['actor_type']} ({actor['bypass_mode']})" for actor in actors))
 
     name = wanted["environment"]["name"]
     status, environment = api.call("GET", f"environments/{quote(name, safe='')}", allow=(404,))
     if status == 404:
-        found.append(f"environment {name}: missing")
+        expect(f"environment {name}", "present", "not there")
     else:
         policy, allowed = environment.get("deployment_branch_policy"), ["every branch and tag"]
         if policy and policy["protected_branches"]:
@@ -72,13 +92,19 @@ def differences(api, wanted):
     token = api.get("actions/permissions/workflow")
     for name, value in wanted["workflow token"].items():
         expect(f"workflow token, {name}", value, token.get(name))
-    return found
+    return found, optional
+
+
+def main(repo, path=os.path.join(os.path.dirname(__file__), "wanted-settings.json")):
+    with open(path, encoding="utf-8") as file:
+        found, optional = differences(Api(repo=repo), json.load(file))
+    print("\n".join(found) or "Everything is as wanted.")
+    if optional:
+        print("\nOptional:\n" + "\n".join(optional))
+    return 1 if found else 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
-    with open(os.path.join(os.path.dirname(__file__), "wanted-settings.json"), encoding="utf-8") as file:
-        lines = differences(Api(repo=sys.argv[1]), json.load(file))
-    print("\n".join(lines) or "Everything is as wanted.")
-    sys.exit(1 if lines else 0)
+    sys.exit(main(*sys.argv[1:]))

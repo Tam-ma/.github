@@ -62,6 +62,13 @@ class Tags(GitCase):
         self.assertIsNone(self.run_job(started_by=change))
         self.assertEqual(self.git("tag").split(), ["v1.0.1", "v1.0.2"])
 
+    def test_compares_with_the_tag_also_if_a_branch_has_its_name(self):
+        self.commit("app")
+        self.git("tag", "v1.0.2")
+        self.git("branch", "v1.0.2", "v1.0.1")
+        self.commit("docs/a")
+        self.assertIsNone(self.run_job())
+
     def test_a_late_job_tags_the_tip(self):
         change = self.commit("app", "1")
         tip = self.commit("app", "2")
@@ -127,6 +134,13 @@ class Tags(GitCase):
         self.git("tag", "part-v1.0.9")
         self.commit("docs/a")
         self.assertIsNone(self.run_job())
+
+    def test_a_tag_whose_number_is_not_the_commit_count_is_ignored(self):
+        self.git("tag", "v1.0.99")
+        self.commit("docs/a")
+        self.assertIsNone(self.run_job())
+        self.commit("app")
+        self.assertEqual(self.run_job(), "v1.0.3")
 
     def test_a_tag_is_never_moved(self):
         api = FakeApi({"GET git/ref/tags/v1.0.1": {"object": {"sha": "other"}}})

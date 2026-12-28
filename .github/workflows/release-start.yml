@@ -18,6 +18,9 @@ on:
       proceed:
         description: true, or false if a newer tag exists or this one is already live
         value: ${{ jobs.start.outputs.proceed }}
+      commit:
+        description: The commit of the tag; release jobs check out this commit
+        value: ${{ jobs.start.outputs.commit }}
       live:
         description: The tag that is live now, or empty
         value: ${{ jobs.start.outputs.live }}
@@ -34,17 +37,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       deployments: read
     outputs:
       proceed: ${{ steps.start.outputs.proceed }}
+      commit: ${{ steps.start.outputs.commit }}
       live: ${{ steps.start.outputs.live }}
       attempt: ${{ steps.start.outputs.attempt }}
       going_back: ${{ steps.start.outputs.going_back }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: refs/heads/main
           path: repo
           fetch-depth: 0
           fetch-tags: true

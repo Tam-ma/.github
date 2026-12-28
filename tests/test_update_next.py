@@ -2,6 +2,7 @@ import unittest
 from unittest import mock
 
 from fake import FakeApi
+from common import Api
 from newest_main import CONTEXT
 from update_next import update_next
 
@@ -68,14 +69,17 @@ class UpdateNext(unittest.TestCase):
             with self.assertRaises(RuntimeError, msg=status):
                 run([pull(4), pull(5)], merges=(status, ""))
 
-    def test_reads_all_pages_of_statuses(self):
+    def test_reads_the_second_page_of_statuses(self):
         class Paged(FakeApi):
-            def pages(self, path, key=None):
-                if "/status" in path:
-                    return [{"context": CONTEXT}]
-                return super().pages(path, key)
+            pages = Api.pages  # the real one
+
+            def call(self, method, path, body=None, allow=()):
+                if "/status?" in path:
+                    names = [f"check {n}" for n in range(100)] if path.endswith("&page=1") else [CONTEXT]
+                    return 200, {"statuses": [{"context": name} for name in names]}
+                return super().call(method, path, body, allow)
 
         api = Paged({"GET git/ref/heads/main": {"object": {"sha": MAIN}}, "GET pulls": [pull(4)],
-                     f"GET compare/{MAIN}...sha4": {"behind_by": 0}, "GET commits/sha4/status": {"statuses": []}})
+                     f"GET compare/{MAIN}...sha4": {"behind_by": 0}})
         update_next(api, "ready", "checks.yml")
         self.assertEqual(api.sent, [])
