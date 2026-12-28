@@ -227,6 +227,13 @@ class Finish(ReleaseCase):
         self.assertTrue(self.finish(api, deploy="success"))
         self.assertEqual((api.live()[-1], len(api.records), api.open_kinds()), ("v1.0.3", 2, []))
 
+    def test_completes_only_a_record_that_can_count(self):
+        for change in ({"sha": "other"}, {"creator": "someone"}):
+            api = Hub()
+            api.record("v1.0.3", **change)
+            self.assertTrue(self.finish(api, deploy="success"))
+            self.assertEqual((len(api.records), api.records[0]["states"]), (2, []), change)
+
     def test_an_incomplete_record_before_another_release_is_not_reused(self):
         api = Hub("v1.0.1")
         api.record("v1.0.3")

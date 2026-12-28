@@ -29,6 +29,10 @@ def on_main(commit):
     return found.returncode == 0
 
 
+def written_by(entry):
+    return (entry.get("creator") or {}).get("login")
+
+
 class Records:
     """The records of one name, newest first. workflow: file name of the release workflow."""
 
@@ -72,19 +76,18 @@ class Records:
             and on_main(run["head_sha"])
         )
 
-    def for_its_tag(self, record):
-        """Is it for the commit of its tag? A tag that is gone is reported by the live check."""
+    def valid(self, record):
+        """Written by GitHub Actions, for the commit of its tag? The live check reports a tag that is gone."""
         tag = self.tag(record)
-        if not git("tag", "--list", tag).strip():
-            return True
-        return record["sha"] == tag_commit(tag)
+        if written_by(record) != WRITER:
+            return False
+        return not git("tag", "--list", tag).strip() or record["sha"] == tag_commit(tag)
 
     def counts(self, record, status):
-        writers = {(entry.get("creator") or {}).get("login") for entry in (record, status)}
         return (
             status["state"] == "success"
-            and writers == {WRITER}
-            and self.for_its_tag(record)
+            and written_by(status) == WRITER
+            and self.valid(record)
             and self.release_run(status.get("log_url"))
         )
 
@@ -110,7 +113,7 @@ class Records:
     def add(self, tag, commit):
         """Record that this tag is live. Complete an unfinished record of the same tag."""
         record = self.all[0] if self.all else None
-        if not record or self.tag(record) != tag or self.statuses(record):
+        if not record or self.tag(record) != tag or self.statuses(record) or not self.valid(record):
             _, record = self.api.call("POST", "deployments", {
                 "ref": commit,
                 "task": TASK,
