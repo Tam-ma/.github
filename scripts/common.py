@@ -59,6 +59,8 @@ class Api:
             part = data[key] if key else data
             entries += part
             if len(part) < 100:
+                if key and len(entries) < data.get("total_count", 0):
+                    raise RuntimeError(f"GET {path}: the list is not complete")
                 return entries
             page += 1
 

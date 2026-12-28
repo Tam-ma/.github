@@ -21,3 +21,16 @@ class Calls(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     Api("someone/something", "made-up").call(method, "x")
             self.assertEqual(asked.call_count, times, method)
+
+    def test_a_list_has_as_many_entries_as_it_says(self):
+        def read(total, *pages):
+            api = Api("someone/something", "made-up")
+            answers = [{"total_count": total, "jobs": [{"id": n} for n in range(count)]} for count in pages]
+            with mock.patch.object(api, "get", side_effect=answers):
+                return len(api.pages("x", key="jobs"))
+
+        self.assertEqual(read(0, 0), 0)
+        self.assertEqual(read(101, 100, 1), 101)
+        for total, pages in ((2, [1]), (101, [100, 0]), (1, [0])):
+            with self.assertRaisesRegex(RuntimeError, "not complete", msg=total):
+                read(total, *pages)

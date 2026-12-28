@@ -53,7 +53,7 @@ jobs:
 - Give this workflow no path filter.
 - The first job must be named `newest-main`. `e2e` waits for it and checks it on its own; `jobs` names at least one e2e job.
 - An e2e job has no `continue-on-error`, so its result is the real one.
-- `jobs` has the names of the jobs in this file. The result of a job that calls another workflow is the result of the whole call; the judging workflow also looks at each job inside it. Without the judging workflow, let the jobs in this file run the tests themselves.
+- `jobs` has the names of the jobs in this file. The result of a job that calls another workflow is the result of the whole call; the judging workflow also looks at each job inside it.
 
 **2. `.github/workflows/after-merge.yml`**
 
