@@ -1,0 +1,56 @@
+# Last job of a release: write into its record how it ended, open or close the issue. Red after a bad release.
+# The calling job needs `if: always()`.
+name: Release finish
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      jobs:
+        description: The names of all release jobs except "start", separated by spaces
+        required: true
+        type: string
+      needs:
+        description: Always "toJSON(needs)" of the calling job
+        required: true
+        type: string
+      live-name:
+        description: The name under which live versions are recorded
+        default: live
+        type: string
+
+permissions: {}
+
+jobs:
+  finish:
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          path: repo
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - run: python3 ../shared/scripts/release.py finish
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          JOBS: ${{ inputs.jobs }}
+          NEEDS: ${{ inputs.needs }}
+          LIVE_NAME: ${{ inputs.live-name }}

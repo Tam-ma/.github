@@ -1,0 +1,27 @@
+{
+  "rules on main": {
+    "deletion": {},
+    "non_fast_forward": {},
+    "pull_request": {},
+    "merge_queue": {
+      "merge_method": ["SQUASH", "MERGE"],
+      "grouping_strategy": ["ALLGREEN"],
+      "max_entries_to_build": [1],
+      "min_entries_to_merge": [1],
+      "max_entries_to_merge": [1]
+    }
+  },
+  "optional on main": [
+    "require_code_owner_review",
+    "require_last_push_approval",
+    "dismiss_stale_reviews_on_push"
+  ],
+  "required checks": ["contains newest main", "e2e / result", "unit"],
+  "rules on v* tags": ["deletion", "update"],
+  "rules on v* branches": ["creation"],
+  "environment": {"name": "production", "allowed": ["branch main"]},
+  "workflow token": {
+    "default_workflow_permissions": "read",
+    "can_approve_pull_request_reviews": false
+  }
+}

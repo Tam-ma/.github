@@ -1,0 +1,36 @@
+# The required check "e2e". The calling job needs `if: always()`.
+name: End-to-end result
+on:
+  workflow_call:
+    inputs:
+      jobs:
+        description: The names of all e2e jobs, separated by spaces, without newest-main
+        required: true
+        type: string
+      needs:
+        description: Always "toJSON(needs)" of the calling job; it waits for newest-main and all e2e jobs
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  result:
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - run: python3 shared/scripts/e2e_result.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: ${{ inputs.jobs }}
+          NEEDS: ${{ inputs.needs }}
