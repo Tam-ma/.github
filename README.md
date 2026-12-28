@@ -169,6 +169,7 @@ GH_TOKEN=$(gh auth token) python3 scripts/show_settings.py owner/repository
 ## Good to know
 
 - The check in the queue is the real guard. The red mark on waiting pull requests only saves time.
+- `update-next` does not put anything in the queue. A pull request queued with the normal workflow token gets no queue run, so it waits until the time limit and is taken out. A person or another tool has to queue it.
 - After `update-next` has pushed, the pull request also shows a run that waits for approval. That is GitHub's normal guard for pushes made by a workflow. It blocks nothing. The checks that count are the ones `update-next` starts; GitHub doesn't count their job results for the pull request, so `report-checks.yml` repeats them as commit statuses.
 - These checks prevent mistakes. They can't stop someone with write access who changes the workflows themselves; that is what reviews are for.
 - A pull request from a fork gets no write token, so its check can't be reported. Use a branch in the repository.
