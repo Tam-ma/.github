@@ -78,18 +78,25 @@ class Hub(FakeApi):
         for tag in live:
             self.record(tag, "success")
 
-    def record(self, tag, *states, url=f"{RUNS}/1"):
+    def record(self, tag, *states, url=f"{RUNS}/1", sha=None, creator="github-actions[bot]"):
         """A record; states are its statuses, oldest first."""
         if "success" in states:
             self.retire()
         self.records.append({"id": len(self.records) + 1, "ref": tag, "payload": {"tag": tag},
-                             "states": list(states), "url": url})
+                             "states": list(states), "url": url,
+                             "sha": sha, "creator": {"login": creator}})
 
     def retire(self):
         """GitHub sets earlier records to inactive when a new one succeeds."""
         for record in self.records:
             if record["states"][-1:] == ["success"]:
                 record["states"].append("inactive")
+
+    @staticmethod
+    def commit_of(tag):
+        found = subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/tags/{tag}"],
+                               check=False, capture_output=True, text=True)
+        return found.stdout.strip()
 
     def live(self):
         return [entry["payload"]["tag"] for entry in self.records if entry["states"][-1:] == ["success"]]
@@ -109,7 +116,7 @@ class Hub(FakeApi):
             if len(parts) == 3:
                 record = self.records[int(parts[1]) - 1]
                 if method == "GET":
-                    return 200, [{"id": n, "state": state, "log_url": record["url"]}
+                    return 200, [{"id": n, "state": state, "log_url": record["url"], "creator": record["creator"]}
                                  for n, state in enumerate(record["states"])]
                 if self.broken_status:
                     raise RuntimeError("no status")
@@ -118,8 +125,9 @@ class Hub(FakeApi):
                 record["url"] = body["log_url"]
                 return 201, {}
             if method == "GET":
-                return 200, [{name: entry[name] for name in ("id", "ref", "payload")} for entry in self.records]
-            self.record(body["ref"])
+                return 200, [{**{name: entry[name] for name in ("id", "ref", "payload", "creator")},
+                              "sha": entry["sha"] or self.commit_of(entry["payload"]["tag"])} for entry in self.records]
+            self.record(body["ref"], sha=body["ref"])
             self.records[-1]["payload"] = body.get("payload", {"tag": body["ref"]})
             return 201, {"id": len(self.records)}
         if parts[0] == "issues":

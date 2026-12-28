@@ -94,19 +94,21 @@ def tag_commit(tag, cwd="."):
 
 
 def tags_on(commit, cwd="."):
-    """The version tags that are part of this commit's history, oldest first.
+    """The version tags on the line of merges that leads to this commit, oldest first.
 
     The number of a version tag is the number of commits up to it. Others are ignored.
     """
     if git("rev-parse", "--is-shallow-repository", cwd=cwd).strip() != "false":
         raise RuntimeError("the full history is needed")
     tags = git("tag", "--merged", commit, "--list", "v1.0.*", cwd=cwd).split()
+    line = set(git("rev-list", "--first-parent", commit, "--", cwd=cwd).split())
     found, ignored = [], []
     for tag in tags:
         count = git("rev-list", "--count", tag_ref(tag), "--", cwd=cwd).strip()
-        (found if tag == f"v1.0.{count}" else ignored).append(tag)
+        fits = tag == f"v1.0.{count}" and tag_commit(tag, cwd) in line
+        (found if fits else ignored).append(tag)
     if ignored:
-        print(f"Ignored, the number is not the number of commits: {', '.join(ignored)}")
+        print(f"Ignored, not the number of commits of a merge on main: {', '.join(ignored)}")
     return sorted(found, key=tag_number)
 
 

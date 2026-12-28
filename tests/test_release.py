@@ -83,6 +83,17 @@ class Start(ReleaseCase):
         with self.assertRaises(RuntimeError):
             self.start(Hub(), "v1.0.99")
 
+    def test_a_version_tag_is_on_the_line_of_merges(self):
+        self.git("switch", "-qc", "part")
+        self.commit("part")
+        self.git("tag", "v1.0.4")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge part", "part")
+        self.git("tag", "v1.0.5")
+        self.assertEqual(self.start(Hub(), "v1.0.5")["proceed"], "true")
+        with self.assertRaisesRegex(RuntimeError, "not a version tag"):
+            self.start(Hub(), "v1.0.4")
+
     def test_already_live_is_not_said_while_the_newest_record_is_unfinished(self):
         api = Hub("v1.0.1", "v1.0.3")
         api.record("v1.0.1")
@@ -124,6 +135,12 @@ class RecordCheck(ReleaseCase):
             api = Hub()
             api.record("v1.0.2", "success", url=url)
             self.assertEqual(self.live(api), "", url)
+
+    def test_record_of_another_commit_or_writer_does_not_count(self):
+        for change in ({"sha": self.git("rev-parse", "v1.0.1")}, {"creator": "someone"}):
+            api = Hub()
+            api.record("v1.0.2", "success", **change)
+            self.assertEqual(self.live(api), "", change)
 
     def test_going_back_needs_a_record_that_counts(self):
         api = Hub("v1.0.1", "v1.0.3")

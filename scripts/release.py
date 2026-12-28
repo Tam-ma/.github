@@ -1,8 +1,9 @@
 """The shared steps around a release: may it start, how did it end, is main live.
 
 What went live is recorded as a GitHub deployment of the released commit, with the
-tag in its payload. A record counts if its success points to a run of the release
-workflow on main. The newest record says what is live.
+tag in its payload. A record counts if it is for the commit of its tag, was written
+by GitHub Actions, and its success points to a run of the release workflow on main.
+The newest record says what is live.
 """
 import json
 import os
@@ -17,6 +18,7 @@ from live_files import live_changes
 
 TASK = "release"
 START = "start"
+WRITER = "github-actions[bot]"
 MAIN = "refs/heads/main"
 
 
@@ -70,17 +72,30 @@ class Records:
             and on_main(run["head_sha"])
         )
 
-    def counts(self, status):
-        return status["state"] == "success" and self.release_run(status.get("log_url"))
+    def for_its_tag(self, record):
+        """Is it for the commit of its tag? A tag that is gone is reported by the live check."""
+        tag = self.tag(record)
+        if not git("tag", "--list", tag).strip():
+            return True
+        return record["sha"] == tag_commit(tag)
+
+    def counts(self, record, status):
+        writers = {(entry.get("creator") or {}).get("login") for entry in (record, status)}
+        return (
+            status["state"] == "success"
+            and writers == {WRITER}
+            and self.for_its_tag(record)
+            and self.release_run(status.get("log_url"))
+        )
 
     def released(self, record):
-        return any(self.counts(status) for status in self.statuses(record))
+        return any(self.counts(record, status) for status in self.statuses(record))
 
     def live(self):
         """The tag that is live, or None."""
         for record in self.all:
             newest = self.statuses(record)[:1]
-            if newest and self.counts(newest[0]):
+            if newest and self.counts(record, newest[0]):
                 return self.tag(record)
         return None
 
