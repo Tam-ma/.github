@@ -5,7 +5,7 @@ import os
 import sys
 
 from common import Api, event, say
-from newest_main import judge_group, started_for
+from newest_main import judge_group
 
 
 def problems(jobs, needs):
@@ -17,7 +17,7 @@ def problems(jobs, needs):
     return [f"{name}: {result}" for name, result in results.items() if result != "success"]
 
 
-def judge(name, jobs, needs, check_queue, check_start):
+def judge(name, jobs, needs, check_queue):
     """Return (ok, reason)."""
     if name == "merge_group":
         found = problems(jobs, needs)
@@ -25,9 +25,7 @@ def judge(name, jobs, needs, check_queue, check_start):
         if not ok:
             found.insert(0, reason)
         return not found, "; ".join(found) or "every e2e job passed"
-    if name == "workflow_dispatch":
-        check_start()
-    if name in ("pull_request", "workflow_dispatch"):
+    if name == "pull_request":
         return True, "runs in the merge queue"
     return False, f"unexpected event {name}"
 
@@ -39,7 +37,6 @@ def run():
         os.environ["JOBS"].split(),
         json.loads(os.environ["NEEDS"]),
         lambda: judge_group(api, data),
-        lambda: started_for(api, data, os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"]),
     )
     say(f"{'Green' if ok else 'Red'}: {reason}")
     return ok

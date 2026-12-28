@@ -6,11 +6,12 @@ replaces the earlier one. That is how a merge can turn other pull requests red.
 import os
 import re
 import sys
+from contextlib import contextmanager
 
-from common import Api, event, say
-from statuses import NewerRun, failure_on_error, report
+from common import Api, event, run_url, say
 
 CONTEXT = "contains newest main"
+MOVED = "main has moved: merge main into this branch, push, and queue it again"
 QUEUE_REF = re.compile(r"refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}")
 SKIP = re.compile(
     r"\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks: *true *$",
@@ -42,7 +43,7 @@ def messages(api, base, head):
 def judge_pull(api, head, number, main):
     """Return (ok, reason) for the head commit of a pull request."""
     if not contains(api, head, main):
-        return False, "main has moved: merge main into this branch"
+        return False, MOVED
     texts = messages(api, main, head)
     texts.append(api.get(f"pulls/{number}")["title"])
     if any(SKIP.search(text) for text in texts):
@@ -56,10 +57,10 @@ def judge_queue(api, ref, base, head):
     if not match:
         return False, "this is not a queue branch for main"
     if main_tip(api) != base:
-        return False, "main has moved since the queue took this pull request"
+        return False, MOVED
     checked = api.get(f"pulls/{match[1]}")["head"]["sha"]
     if not contains(api, checked, base):
-        return False, "the pull request does not contain the newest main"
+        return False, MOVED
     if tree(api, checked) != tree(api, head):
         return False, "the queue's content differs from the checked pull request"
     if any(SKIP.search(text) for text in messages(api, base, head)):
@@ -72,33 +73,23 @@ def judge_group(api, data):
     return judge_queue(api, group["head_ref"], group["base_sha"], group["head_sha"])
 
 
-def asked_for(data, ref):
-    """The number of the pull request that a run started by hand is for."""
-    number = str((data.get("inputs") or {}).get("pull_request") or "")
-    if QUEUE_REF.fullmatch(ref) or not re.fullmatch("[0-9]+", number):
-        raise RuntimeError("start this on the branch of a pull request, with its number")
-    return int(number)
-
-
-def check_head(api, number, commit):
-    """Raise unless this commit is the head of that open pull request."""
-    pull = api.get(f"pulls/{number}")
-    head = pull["head"]
-    if pull["state"] != "open" or pull["base"]["ref"] != "main":
-        raise RuntimeError(f"pull request {number} is not open for main")
-    if head["sha"] != commit or (head["repo"] or {}).get("full_name") != api.repo:
-        raise RuntimeError(f"this commit is not the head of pull request {number}")
-
-
-def started_for(api, data, ref, commit):
-    """The pull request a run started by hand is for. The commit must be its head."""
-    number = asked_for(data, ref)
-    check_head(api, number, commit)
-    return number
-
-
 def write(api, commit, state, reason):
-    report(api, commit, {CONTEXT: (state, reason)})
+    api.call("POST", f"statuses/{commit}", {
+        "context": CONTEXT, "state": state, "description": reason[:140], "target_url": run_url(),
+    })
+
+
+@contextmanager
+def failure_on_error(api, commit):
+    """Try to turn an error into a red check. If that fails too, the check stays as it is."""
+    try:
+        yield
+    except Exception:
+        try:
+            write(api, commit, "failure", "the run had an error")
+        except Exception as error:
+            print(f"The failure could not be written: {error}")
+        raise
 
 
 def check_pull(api, head, number):
@@ -119,18 +110,16 @@ def check_pull(api, head, number):
     return False, reason
 
 
-def mark_outdated(api):
-    """Turn the check red on every open pull request without the newest main."""
+def mark_outdated(api, pulls):
+    """Turn the check red on each of these pull requests that doesn't contain the newest main."""
     main, marked, failed = main_tip(api), [], []
-    for pull in api.pages("pulls?state=open&base=main"):
+    for pull in pulls:
         head = pull["head"]["sha"]
         try:
-            with failure_on_error(api, head, [CONTEXT]):
+            with failure_on_error(api, head):
                 if not contains(api, head, main):
-                    write(api, head, "failure", "main has moved: merge main into this branch")
+                    write(api, head, "failure", MOVED)
                     marked.append(pull["number"])
-        except NewerRun:
-            pass  # it started after this merge, so it has judged by this main or a newer one
         except Exception as error:  # the others still get their turn
             print(f"pull request {pull['number']}: {error}")
             failed.append(pull["number"])
@@ -140,24 +129,24 @@ def mark_outdated(api):
 def run():
     api, name, data = Api(), os.environ["GITHUB_EVENT_NAME"], event()
     if name == "push":
-        marked, failed = mark_outdated(api)
-        say(f"Set to red: {marked or 'none'}. With an error: {failed or 'none'}.")
+        marked, failed = mark_outdated(api, api.pages("pulls?state=open&base=main"))
+        say(f"Outdated pull requests: {marked or 'none'}. With an error: {failed or 'none'}.")
+        if marked:
+            say(f"For the outdated ones: {MOVED}")
         return not failed
     if name == "merge_group":
         commit = data["merge_group"]["head_sha"]
-        with failure_on_error(api, commit, [CONTEXT]):
+        with failure_on_error(api, commit):
             write(api, commit, "pending", "being checked")
             ok, reason = judge_group(api, data)
             write(api, commit, "success" if ok else "failure", reason)
+            if reason == MOVED:  # the queue lets go of it, so the pull request itself says why
+                number = QUEUE_REF.fullmatch(data["merge_group"]["head_ref"])[1]
+                mark_outdated(api, [api.get(f"pulls/{number}")])
     elif name == "pull_request":
         commit = data["pull_request"]["head"]["sha"]
-        with failure_on_error(api, commit, [CONTEXT]):
+        with failure_on_error(api, commit):
             ok, reason = check_pull(api, commit, data["pull_request"]["number"])
-    elif name == "workflow_dispatch":
-        commit, number = os.environ["GITHUB_SHA"], asked_for(data, os.environ["GITHUB_REF"])
-        with failure_on_error(api, commit, [CONTEXT]):
-            check_head(api, number, commit)
-            ok, reason = check_pull(api, commit, number)
     else:
         raise RuntimeError(f"unexpected event {name}")
     say(f"{'Yes' if ok else 'No'}: {reason}")

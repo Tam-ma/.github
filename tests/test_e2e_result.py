@@ -6,7 +6,7 @@ from e2e_result import judge
 
 def queue(needs, jobs=("one", "two"), check=(True, "")):
     needs = {name: {"result": result} for name, result in needs.items()}
-    return judge("merge_group", list(jobs), needs, lambda: check, None)
+    return judge("merge_group", list(jobs), needs, lambda: check)
 
 
 class Result(unittest.TestCase):
@@ -28,15 +28,8 @@ class Result(unittest.TestCase):
         self.assertFalse(queue({"one": "success", "two": "success"}, check=(False, "main moved"))[0])
 
     def test_pull_request_is_green_without_asking(self):
-        self.assertTrue(judge("pull_request", [], {}, None, None)[0])
-
-    def test_started_by_hand_only_for_the_head_of_a_pull_request(self):
-        self.assertTrue(judge("workflow_dispatch", [], {}, None, lambda: 7)[0])
-
-        def refuse():
-            raise RuntimeError
-        with self.assertRaises(RuntimeError):
-            judge("workflow_dispatch", [], {}, None, refuse)
+        self.assertTrue(judge("pull_request", [], {}, None)[0])
 
     def test_other_events_are_red(self):
-        self.assertFalse(judge("push", [], {}, None, None)[0])
+        for name in ("push", "workflow_dispatch"):
+            self.assertFalse(judge(name, [], {}, None)[0], name)

@@ -1,6 +1,7 @@
-# The check "contains newest main". Call it for pull_request, workflow_dispatch and
-# merge_group (does this commit contain the newest main?) and for a push to main
-# (turn it red on every open pull request that is now outdated).
+# The check "contains newest main". Call it for pull_request and merge_group
+# (does this commit contain the newest main?) and for a push to main (turn it red on
+# every open pull request that is now outdated). If main has moved, the status and the
+# summary of the job say what to do.
 name: Newest main
 on:
   workflow_call:
@@ -11,9 +12,6 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    concurrency:
-      group: shared-newest-main-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-      queue: max
     permissions:
       contents: read
       pull-requests: read

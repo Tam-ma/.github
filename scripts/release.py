@@ -9,14 +9,14 @@ The newest record alone says what is live.
 import calendar
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 
-from common import Api, git, output, run_url, say, tag_commit, tag_number, tag_ref, tags_on
+from common import Api, git, output, run_url, runs_url, say, tag_commit, tag_number, tag_ref, tags_on
 from issues import FAILED, NOT_LIVE, report_bad, report_good
 from live_files import live_changes
-from statuses import run_number
 
 TASK = "release"
 START = "start"
@@ -33,6 +33,12 @@ def on_main(commit):
 
 def written_by(entry):
     return (entry.get("creator") or {}).get("login")
+
+
+def run_number(url):
+    """The number of the run with this address, as text, or None."""
+    match = re.fullmatch(re.escape(runs_url()) + "([0-9]+)(?:/attempts/[0-9]+)?", url or "")
+    return match[1] if match else None
 
 
 class Records:
@@ -58,7 +64,7 @@ class Records:
 
     def release_run(self, url):
         """Does this address belong to a run of the release workflow on main?"""
-        number, _ = run_number(url)
+        number = run_number(url)
         status, run = self.api.call("GET", f"actions/runs/{number}", allow=(404,)) if number else (404, None)
         return (
             status == 200
@@ -79,7 +85,7 @@ class Records:
         return (
             status["state"] == "success"
             and written_by(status) == WRITER
-            and self.payload(record, "run") == str(run_number(status["log_url"])[0])
+            and self.payload(record, "run") == run_number(status["log_url"])
             and self.release_run(status["log_url"])
         )
 

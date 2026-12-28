@@ -50,22 +50,6 @@ class Queue(unittest.TestCase):
         self.assertFalse(self.judge(ref=REF.replace("/main/", "/other/")))
 
 
-class StartedByHand(unittest.TestCase):
-    def start(self, number="7", ref="refs/heads/x", commit=HEAD, repo=FakeApi.repo,
-              state="open", base="main"):
-        api = FakeApi({"GET pulls/7": {"state": state, "base": {"ref": base}, "head": {"sha": HEAD, "repo": {"full_name": repo}}}})
-        return nm.started_for(api, {"inputs": {"pull_request": number}}, ref, commit)
-
-    def test_head_of_the_pull_request(self):
-        self.assertEqual(self.start(), 7)
-
-    def test_anything_else_is_refused(self):
-        for change in ({"number": ""}, {"number": "7/files"}, {"number": "\uff17"}, {"ref": REF}, {"commit": GROUP}, {"repo": "fork/x"},
-                       {"state": "closed"}, {"base": "other"}):
-            with self.assertRaises(RuntimeError, msg=change):
-                self.start(**change)
-
-
 class Pull(unittest.TestCase):
     def test_reports_the_verdict(self):
         api = FakeApi(answers())
@@ -76,7 +60,7 @@ class Pull(unittest.TestCase):
         os.environ.update(GITHUB_SERVER_URL="https://example.invalid",
                           GITHUB_REPOSITORY="someone/something", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1")
 
-    def test_main_moving_meanwhile_leaves_no_old_green(self):
+    def test_main_moving_while_it_is_checked(self):
         new = "d" * 40
         tips = iter([BASE, new, new, new])
         api = FakeApi(answers(**{
@@ -120,7 +104,7 @@ class Pull(unittest.TestCase):
             f"GET compare/{BASE}...{'e' * 40}": (500, "broken"),
             f"GET compare/{BASE}...{'f' * 40}": commits("x", behind=2),
         }))
-        self.assertEqual(nm.mark_outdated(api), ([3], [1]))
+        self.assertEqual(nm.mark_outdated(api, api.pages("pulls")), ([3], [1]))
         self.assertEqual([api.states(sha * 40).get(nm.CONTEXT) for sha in "ef"], ["failure", "failure"])
         self.assertEqual(api.states(HEAD), {})
 
@@ -133,7 +117,7 @@ class Pull(unittest.TestCase):
             f"GET compare/{BASE}...{'e' * 40}": no_answer,
             f"GET compare/{BASE}...{'f' * 40}": commits("x", behind=2),
         }))
-        self.assertEqual(nm.mark_outdated(api), ([3], [1]))
+        self.assertEqual(nm.mark_outdated(api, api.pages("pulls")), ([3], [1]))
         self.assertEqual([api.states(sha * 40).get(nm.CONTEXT) for sha in "ef"], ["failure", "failure"])
 
     def test_an_empty_or_short_comparison_is_an_error(self):
@@ -149,18 +133,15 @@ class WholeRun(unittest.TestCase):
 
     EVENTS = {
         "pull_request": (HEAD, {"pull_request": {"number": 7, "head": {"sha": HEAD}}}),
-        "workflow_dispatch": (HEAD, {"inputs": {"pull_request": "7"}}),
         "merge_group": (GROUP, {"merge_group": {"head_ref": REF, "base_sha": BASE, "head_sha": GROUP}}),
     }
 
     def api(self, **change):
-        pull = {"head": {"sha": HEAD, "repo": {"full_name": FakeApi.repo}}, "title": "Add a thing",
-                "state": "open", "base": {"ref": "main"}}
+        pull = {"number": 7, "head": {"sha": HEAD}, "title": "Add a thing"}
         return FakeApi(answers(**{"GET pulls/7": pull, **change}))
 
-    def run_it(self, api, name, run="5", attempt="1", data=None):
-        env = {"GITHUB_EVENT_NAME": name, "GITHUB_SHA": HEAD, "GITHUB_REF": "refs/heads/x",
-               "GITHUB_RUN_ID": run, "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_STEP_SUMMARY": "",
+    def run_it(self, api, name, data=None):
+        env = {"GITHUB_EVENT_NAME": name, "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_STEP_SUMMARY": "",
                "GITHUB_SERVER_URL": "https://example.invalid", "GITHUB_REPOSITORY": FakeApi.repo}
         data = self.EVENTS[name][1] if data is None else data
         with mock.patch.dict(os.environ, env), mock.patch.object(nm, "Api", lambda: api), \
@@ -191,32 +172,36 @@ class WholeRun(unittest.TestCase):
                     raise RuntimeError("not written")
                 return real(method, path, body, allow)
 
-            with mock.patch.object(api, "call", only_pending), mock.patch("time.sleep"), self.assertRaises(RuntimeError):
+            with mock.patch.object(api, "call", only_pending), self.assertRaises(RuntimeError):
                 self.run_it(api, name)
             self.assertEqual(api.states(commit), {nm.CONTEXT: "pending"}, name)
 
-    def test_the_newer_run_has_the_say(self):
-        for older, newer in (("5", "1"), ("6", "1")), (("9", "1"), ("10", "1")), (("5", "2"), ("5", "10")):
-            for name, (commit, _) in self.EVENTS.items():
-                api = self.api()
-                self.run_it(api, name, *newer)
-                before = api.statuses[commit].copy()
-                with self.assertRaisesRegex(RuntimeError, "newer run"):
-                    self.run_it(api, name, *older)
-                self.assertEqual(api.statuses[commit], before, (older, newer))
-                api = self.api()
-                self.run_it(api, name, *older)
-                self.assertTrue(self.run_it(api, name, *newer))
-                self.assertIn(f"/runs/{newer[0]}/attempts/{newer[1]}", api.statuses[commit][nm.CONTEXT]["target_url"])
+    def test_other_events_are_an_error(self):
+        api = self.api()
+        with self.assertRaises(RuntimeError):
+            self.run_it(api, "workflow_dispatch", {})
+        self.assertEqual(api.sent, [])
 
-    def test_a_merge_marks_pull_requests_unless_a_newer_run_has_judged(self):
-        pulls = [{"number": 7, "head": {"sha": HEAD}}]
-        outdated = {"GET pulls": pulls, f"GET compare/{BASE}...{HEAD}": commits("x", behind=1)}
-        api = self.api(**outdated)
-        self.assertTrue(self.run_it(api, "push", data={}))
+    def test_a_merge_marks_outdated_pull_requests(self):
+        api = self.api(**{"GET pulls": [{"number": 7, "head": {"sha": HEAD}}],
+                          f"GET compare/{BASE}...{HEAD}": commits("x", behind=1)})
+        self.assertTrue(self.run_it(api, "push", {}))
         self.assertEqual(api.states(HEAD), {nm.CONTEXT: "failure"})
-        api = self.api(**outdated)
-        self.run_it(api, "pull_request", run="8")
-        sent = len(api.sent)
-        self.assertTrue(self.run_it(api, "push", data={}))
-        self.assertEqual(len(api.sent), sent)
+
+    def test_if_main_has_moved_the_status_and_the_summary_say_what_to_do(self):
+        moved = "main has moved: merge main into this branch, push, and queue it again"
+        for name in ("pull_request", "push", "merge_group"):
+            api = self.api(**{"GET pulls": [{"number": 7, "head": {"sha": HEAD}}],
+                              f"GET compare/{BASE}...{HEAD}": commits("x", behind=1)})
+            with mock.patch.object(nm, "say") as said:
+                self.run_it(api, name, {} if name == "push" else None)
+            # also from the queue the pull request itself gets the status
+            self.assertEqual(api.statuses[HEAD][nm.CONTEXT]["description"], moved, name)
+            self.assertIn(moved, said.call_args[0][0], name)
+            if name == "merge_group":
+                self.assertEqual(api.statuses[GROUP][nm.CONTEXT]["description"], moved)
+
+    def test_the_queue_marks_the_pull_request_only_if_it_is_outdated(self):
+        api = self.api(**{f"GET git/commits/{GROUP}": {"tree": {"sha": "tree2"}}})
+        self.assertFalse(self.run_it(api, "merge_group"))
+        self.assertEqual(api.states(HEAD), {})

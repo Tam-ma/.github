@@ -4,14 +4,12 @@ Reusable workflows for repositories that merge through GitHub's merge queue and 
 
 | Workflow | What it does |
 |---|---|
-| `newest-main.yml` | The check **contains newest main**. On a pull request: does it contain the newest `main`? After a merge: turns red on every open pull request that is now outdated. In the queue: fails unless `main` is unchanged and the queue's content is exactly the checked pull request. |
+| `newest-main.yml` | The check **contains newest main**. On a pull request: does it contain the newest `main`? After a merge: turns red on every open pull request that is now outdated. In the queue: is `main` unchanged, and is the queue's content exactly the checked pull request? If `main` has moved, it says what to do. |
 | `e2e-result.yml` | The check **e2e / result**. Always reports. Green on a pull request ("runs in the merge queue"). In the queue it repeats the queue check itself and is green only if every listed job succeeded. |
 | `tag.yml` | After a merge: sets `v1.0.<number of commits on main>` and starts the release workflow. Works one after the other and always on the newest `main`. A version tag is on a merge on `main`, and its number is the number of commits up to it; other tags are ignored and named in the log. No tag if only files changed that are not live. |
 | `release-start.yml` | May this tag be released now? If so, records that the release has started. An older tag, or the one that is already live, does nothing and is green. Going back needs a tag that was live before. |
 | `release-finish.yml` | Records how the release ended. Red if a release failed or an expected job is missing. Opens an issue for a failed release and closes it after a good release of the newest tag, also if a later start finds that tag already live. |
 | `live-check.yml` | Regular check that `main` is live. Has its own issue, which also closes by itself. |
-| `update-next.yml` | After a merge: merges `main` into the oldest pull request with the label `ready` and starts its checks. A conflict gets a note and the next one is taken. |
-| `report-checks.yml` | Needed for `update-next.yml`: reports the checks it started as commit statuses, first as pending, then with their results. |
 
 The release itself, its secrets and its environment stay in the calling repository. These workflows need none.
 
@@ -26,11 +24,6 @@ name: Checks
 on:
   pull_request:
   merge_group:
-  workflow_dispatch: # used by update-next
-    inputs:
-      pull_request:
-        description: Number of the pull request
-        required: true
 permissions: {}
 jobs:
   newest-main:
@@ -54,31 +47,11 @@ jobs:
     with:
       jobs: newest-main browser # every e2e job, once more by name
       needs: ${{ toJSON(needs) }}
-
-  announce: # only for update-next: sets the checks to pending
-    if: github.event_name == 'workflow_dispatch'
-    permissions: { contents: read, pull-requests: read, statuses: write }
-    uses: Tam-ma/.github/.github/workflows/report-checks.yml@COMMIT
-    with:
-      checks: &reported | # every required check except "contains newest main"
-        unit: unit
-        e2e: e2e / result
-
-  report: # only for update-next: replaces pending by the results
-    needs: [announce, unit, e2e] # announce and every job of the list, no other
-    if: always() && github.event_name == 'workflow_dispatch'
-    permissions: { contents: read, pull-requests: read, statuses: write }
-    uses: Tam-ma/.github/.github/workflows/report-checks.yml@COMMIT
-    with:
-      checks: *reported
-      needs: ${{ toJSON(needs) }}
 ```
 
 - Give this workflow no path filter.
-- Only `report` waits for `announce`. A check never does: GitHub skips a job if one it waits for fails, and a skipped required check counts as passed.
-- The list has each job and each name once, it is the same in `announce` and `report`, and `report` waits for `announce` and exactly the jobs of the list. Otherwise it is red and every name in either list counts as failed.
-- An e2e job must not use `continue-on-error`: GitHub then calls a failed job a success.
-- If an e2e job calls another workflow, a job skipped inside it is not seen. List the real jobs where you can.
+- An e2e job has no `continue-on-error`, so its result is the real one.
+- List the jobs that run the tests themselves, not a job that calls another workflow.
 
 **2. `.github/workflows/after-merge.yml`**
 
@@ -95,9 +68,6 @@ jobs:
   tag:
     permissions: { actions: write, contents: write }
     uses: Tam-ma/.github/.github/workflows/tag.yml@COMMIT
-  update-next:
-    permissions: { actions: write, contents: write, pull-requests: write, statuses: read }
-    uses: Tam-ma/.github/.github/workflows/update-next.yml@COMMIT
 ```
 
 **3. `.github/workflows/release.yml`**
@@ -184,7 +154,7 @@ tests/
 **6. Settings.**
 
 - `main`: a merge queue that takes one pull request at a time, and an empty bypass list.
-- Required checks on `main`, each from GitHub Actions: `contains newest main`, `e2e / result` and **every check in the list of the jobs `announce` and `report`**, here `unit`. The name `e2e / result` is "calling job / job in the shared workflow", so the calling job must be named `e2e`.
+- Required checks on `main`, each from GitHub Actions: `contains newest main`, `e2e / result` and every fast check, here `unit`. The name `e2e / result` is "calling job / job in the shared workflow", so the calling job must be named `e2e`.
 - Tags `v*` can't be moved or deleted. No branch may be created with a name `v*`.
 - The environment `production` allows only `main`.
 
@@ -194,15 +164,21 @@ This shows what differs and changes nothing. If the required checks have other n
 GH_TOKEN=$(gh auth token) python3 scripts/show_settings.py owner/repository
 ```
 
-How a required check behaves in the queue:
+How required checks are set up for the queue:
 
-| In the queue | GitHub's answer | So |
-|---|---|---|
-| The job is skipped by its own `if:` | counts as passed | right for fast checks: the queue lands exactly the content they passed on |
-| The job is skipped because a job in `needs` failed | counts as passed | a required job with `needs` has `if: always()` and looks at the results itself, like `e2e` |
-| Its workflow doesn't run for `merge_group` | stays pending and holds up the queue | every workflow with a required check has `merge_group:` under `on:` and no path or branch filter |
+- Every workflow with a required check has `merge_group:` under `on:` and no path or branch filter.
+- Fast checks have `if: github.event_name != 'merge_group'`. The queue lands exactly the content they passed on, so they don't run again there.
+- A required job with `needs` has `if: always()` and looks at the results itself, like `e2e`.
 
 **7. First set-up.** The first tag is always made, whatever changed: it is the starting point, and its release records the first live version. Until then the live check has nothing to compare with and opens its issue after the waiting time.
+
+## When main has moved
+
+A pull request contains the newest `main` before it enters the queue. Any change of `main` sends it back: its check `contains newest main` turns red, also if the queue has already taken it. The status on the pull request and the summary of the job say what to do:
+
+> main has moved: merge main into this branch, push, and queue it again
+
+Whoever works on the pull request does this, a person or an agent; nothing merges `main` into it by itself. After the push all checks run again for the new content. The check in the queue decides; the red mark on waiting pull requests is an early notice.
 
 ## Releases
 
@@ -225,10 +201,7 @@ How a required check behaves in the queue:
 ## Good to know
 
 - In the merge queue's settings, the limit for merging is not the limit for building. "Maximum pull requests to merge" only says how many land together. For one at a time, "Build concurrency" must be 1 as well.
-- The check in the queue decides. The red mark on waiting pull requests is an early notice.
-- Put pull requests in the queue as a person or with an app's token. `update-next` doesn't queue anything.
-- After `update-next` has pushed, the pull request also shows a run that waits for approval. The checks that count are the ones `update-next` starts; `report-checks.yml` reports them as commit statuses.
-- A status refers to the newest run that could report for this commit. An older run, or an older attempt of the same run, is red and changes nothing. If a run was cancelled, its checks stay pending or failed: start them again.
+- Put pull requests in the queue as a person or with an app's token.
 - Use branches in the repository. The checks can't be reported for a pull request from a fork.
 - Jobs that run a repository's own code get no write access to statuses, checks, deployments or contents.
 - Release secrets belong in the environment, not in the repository.

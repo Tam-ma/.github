@@ -36,8 +36,6 @@ class FakeApi:
             if method == "POST" and parts[0] == "statuses":
                 self.statuses.setdefault(parts[1], {})[body["context"]] = body
                 return 201, body
-            if method == "GET" and parts[0] == "commits" and parts[2:] == ["status"]:
-                return 200, {"statuses": list(self.statuses.get(parts[1], {}).values())}
         answer = self.answers.get(f"{method} {path}", None if method != "GET" else KeyError)
         if answer is KeyError:
             raise AssertionError(f"unexpected {method} {path}")
