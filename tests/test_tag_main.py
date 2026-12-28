@@ -147,3 +147,13 @@ class Tags(GitCase):
         with self.assertRaises(RuntimeError):
             tag_main.set_tag(api, "v1.0.1", "mine")
         self.assertEqual(api.sent, [])
+
+    def test_an_annotated_tag_is_on_the_commit_it_points_to(self):
+        def answers(commit):
+            return FakeApi({
+                "GET git/ref/tags/v1.0.1": {"object": {"type": "tag", "sha": "outer"}},
+                "GET git/tags/outer": {"object": {"type": "tag", "sha": "inner"}},
+                "GET git/tags/inner": {"object": {"type": "commit", "sha": commit}}})
+        tag_main.set_tag(answers("mine"), "v1.0.1", "mine")
+        with self.assertRaisesRegex(RuntimeError, "another commit"):
+            tag_main.set_tag(answers("other"), "v1.0.1", "mine")

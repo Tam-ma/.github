@@ -28,7 +28,11 @@ def set_tag(api, tag, commit):
     status, found = api.call("GET", f"git/ref/tags/{tag}", allow=(404,))
     if status == 404:
         api.call("POST", "git/refs", {"ref": tag_ref(tag), "sha": commit})
-    elif found["object"]["sha"] != commit:
+        return
+    target = found["object"]
+    while target.get("type") == "tag":  # an annotated tag points on
+        target = api.get(f"git/tags/{target['sha']}")["object"]
+    if target["sha"] != commit:
         raise RuntimeError(f"{tag} already exists on another commit")
 
 

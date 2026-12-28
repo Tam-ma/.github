@@ -11,6 +11,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: shared-newest-main-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+      queue: max
     permissions:
       contents: read
       pull-requests: read

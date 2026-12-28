@@ -3,24 +3,41 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+from common import Api
+
 
 class FakeApi:
-    """Answers from a table {"METHOD path": data or (status, data) or function}."""
+    """Answers from a table {"METHOD path": data or (status, data) or function}.
+
+    Remembers commit statuses, except where the table has its own answer.
+    """
 
     repo = "someone/something"
 
     def __init__(self, answers=None):
         self.answers = answers or {}
-        self.sent = []
+        self.sent, self.statuses = [], {}
+
+    def states(self, commit):
+        """{name: state} as GitHub shows them for this commit."""
+        return {name: status["state"] for name, status in self.statuses.get(commit, {}).items()}
 
     def call(self, method, path, body=None, allow=()):
         path = path.split("?")[0]
         if method != "GET":
             self.sent.append((method, path, body))
+        parts = path.split("/")
+        if f"{method} {path}" not in self.answers:
+            if method == "POST" and parts[0] == "statuses":
+                self.statuses.setdefault(parts[1], {})[body["context"]] = body
+                return 201, body
+            if method == "GET" and parts[0] == "commits" and parts[2:] == ["status"]:
+                return 200, {"statuses": list(self.statuses.get(parts[1], {}).values())}
         answer = self.answers.get(f"{method} {path}", None if method != "GET" else KeyError)
         if answer is KeyError:
             raise AssertionError(f"unexpected {method} {path}")
@@ -71,6 +88,7 @@ class Hub(FakeApi):
 
     def __init__(self, *live, broken_status=False):
         super().__init__()
+        self.reads = 0
         self.records, self.issues, self.broken_status = [], [], broken_status
         self.run = {"path": ".github/workflows/release.yml", "event": "workflow_dispatch",
                     "head_branch": "main", "head_sha": "main", "repository": {"full_name": self.repo}}
@@ -78,13 +96,22 @@ class Hub(FakeApi):
         for tag in live:
             self.record(tag, "success")
 
-    def record(self, tag, *states, url=f"{RUNS}/1", sha=None, creator="github-actions[bot]"):
-        """A record; states are its statuses, oldest first."""
+    def record(self, tag, *states, url=f"{RUNS}/1", sha=None, creator="github-actions[bot]", age=0, **payload):
+        """A record; states are its statuses, oldest first, all written age seconds ago."""
         if "success" in states:
             self.retire()
-        self.records.append({"id": len(self.records) + 1, "ref": tag, "payload": {"tag": tag},
+        self.records.append({"id": len(self.records) + 1, "ref": tag, "payload": {"tag": tag, **payload},
+                             "when": self.time(age),
                              "states": list(states), "url": url,
                              "sha": sha, "creator": {"login": creator}})
+
+    @staticmethod
+    def time(age=0):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+
+    def begin(self, tag, run="1", **more):
+        """The record that the first job of a release writes."""
+        self.record(tag, "in_progress", url=f"{self.RUNS}/{run}/attempts/1", run=run, **more)
 
     def retire(self):
         """GitHub sets earlier records to inactive when a new one succeeds."""
@@ -104,7 +131,11 @@ class Hub(FakeApi):
     def open_kinds(self):
         return [issue["body"].split("<!-- ")[-1].split(" ")[0] for issue in self.issues if issue["state"] == "open"]
 
+    def pages(self, path, key=None):
+        return Api.pages(self, path, key)
+
     def call(self, method, path, body=None, allow=()):
+        self.reads += method == "GET"
         parts = path.split("?")[0].split("/")
         if parts[:2] == ["actions", "runs"]:
             if parts[2] in self.runs:
@@ -116,17 +147,24 @@ class Hub(FakeApi):
             if len(parts) == 3:
                 record = self.records[int(parts[1]) - 1]
                 if method == "GET":
-                    return 200, [{"id": n, "state": state, "log_url": record["url"], "creator": record["creator"]}
+                    return 200, [{"id": n, "state": state, "log_url": record["url"], "creator": record["creator"],
+                                  "created_at": record["when"]}
                                  for n, state in enumerate(record["states"])]
                 if self.broken_status:
                     raise RuntimeError("no status")
-                self.retire()
+                if body["state"] == "success":
+                    self.retire()
                 record["states"].append(body["state"])
+                record["when"] = self.time()
                 record["url"] = body["log_url"]
                 return 201, {}
             if method == "GET":
+                query = dict(part.split("=") for part in path.split("?")[1].split("&"))
+                size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
                 return 200, [{**{name: entry[name] for name in ("id", "ref", "payload", "creator")},
-                              "sha": entry["sha"] or self.commit_of(entry["payload"]["tag"])} for entry in self.records]
+                              "created_at": entry["when"],
+                              "sha": entry["sha"] or self.commit_of((entry["payload"] or {}).get("tag"))}
+                             for entry in self.records[::-1][size * (page - 1):size * page]]
             self.record(body["ref"], sha=body["ref"])
             self.records[-1]["payload"] = body.get("payload", {"tag": body["ref"]})
             return 201, {"id": len(self.records)}

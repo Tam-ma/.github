@@ -1,6 +1,8 @@
 # For a run started by hand (update-next does that): repeat the results of the required
 # jobs as commit statuses, because GitHub counts only those for the pull request.
-# The calling job needs `if: always() && github.event_name == 'workflow_dispatch'`.
+# Call it twice. The first job, "announce", gives only the list of checks: they become
+# pending. No check waits for it. The last job waits for "announce" and the listed jobs and
+# has `if: always() && github.event_name == 'workflow_dispatch'`.
 name: Report checks
 on:
   workflow_call:
@@ -10,8 +12,8 @@ on:
         required: true
         type: string
       needs:
-        description: Always "toJSON(needs)" of the calling job
-        required: true
+        description: Empty in the job "announce", otherwise always "toJSON(needs)" of the calling job
+        default: ""
         type: string
 
 permissions: {}
@@ -21,6 +23,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: shared-report-checks-${{ github.sha }}
+      queue: max
     permissions:
       contents: read
       pull-requests: read

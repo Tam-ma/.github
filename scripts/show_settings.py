@@ -15,6 +15,18 @@ from common import Api
 ACTIONS_APP = 15368
 
 
+def covering(api, entries, target, ref):
+    """{id: ruleset} of the active rulesets for this target that cover all of ref, without exceptions."""
+    found = {}
+    for entry in entries:
+        if entry["target"] == target and entry["enforcement"] == "active":
+            ruleset = api.get(f"rulesets/{entry['id']}")
+            names = ruleset["conditions"]["ref_name"]
+            if {ref, "~ALL"} & set(names["include"]) and not names["exclude"]:
+                found[entry["id"]] = ruleset
+    return found
+
+
 def differences(api, wanted):
     """Return (differences, optional settings that are off), each as lines of text. Only reads."""
     found, optional = [], []
@@ -50,23 +62,14 @@ def differences(api, wanted):
         else:
             expect(f"main, required check {name!r}, app", ACTIONS_APP, checks[name])
 
-    # GitHub answers for a branch name that doesn't exist, too.
-    names = api.pages("rules/branches/v1.0.1")
-    for kind in wanted["rules on v* branches"]:
-        if kind not in {rule["type"] for rule in names}:
-            expect(f"branches v*, rule {kind}", "on", "off")
-
-    kinds, rulesets = set(), {rule["ruleset_id"]: None for rule in rules + names}
-    for entry in api.pages("rulesets"):
-        if entry["target"] == "tag" and entry["enforcement"] == "active":
-            ruleset = api.get(f"rulesets/{entry['id']}")
-            refs = ruleset["conditions"]["ref_name"]
-            if {"refs/tags/v*", "~ALL"} & set(refs["include"]) and not refs["exclude"]:
-                kinds |= {rule["type"] for rule in ruleset["rules"]}
-                rulesets[entry["id"]] = ruleset
-    for kind in wanted["rules on v* tags"]:
-        if kind not in kinds:
-            expect(f"tags v*, rule {kind}", "on", "off")
+    entries, rulesets = api.pages("rulesets"), {rule["ruleset_id"]: None for rule in rules}
+    for title, target, ref in (("branches", "branch", "refs/heads/v*"), ("tags", "tag", "refs/tags/v*")):
+        found_here = covering(api, entries, target, ref)
+        rulesets.update(found_here)
+        kinds = {rule["type"] for ruleset in found_here.values() for rule in ruleset["rules"]}
+        for kind in wanted[f"rules on v* {title}"]:
+            if kind not in kinds:
+                expect(f"{title} v*, rule {kind}", "on", "off")
 
     for number, ruleset in rulesets.items():
         ruleset = ruleset or api.get(f"rulesets/{number}")

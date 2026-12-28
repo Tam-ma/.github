@@ -19,12 +19,16 @@ def good():
     return {
         "GET rules/branches/main": [{**rule, "ruleset_id": 2} for rule in main],
         "GET rules/branches/v1.0.1": [{"type": "creation", "ruleset_id": 3}],
-        "GET rulesets": [{"id": 1, "target": "tag", "enforcement": "active"}],
+        "GET rulesets": [{"id": 1, "target": "tag", "enforcement": "active"},
+                         {"id": 2, "target": "branch", "enforcement": "active"},
+                         {"id": 3, "target": "branch", "enforcement": "active"}],
         "GET rulesets/1": {"name": "tags", "bypass_actors": [],
                            "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
                            "rules": [{"type": "deletion"}, {"type": "update"}]},
-        "GET rulesets/2": {"name": "main", "bypass_actors": []},
-        "GET rulesets/3": {"name": "names", "bypass_actors": []},
+        "GET rulesets/2": {"name": "main", "bypass_actors": [], "rules": main,
+                           "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}},
+        "GET rulesets/3": {"name": "names", "bypass_actors": [], "rules": [{"type": "creation"}],
+                           "conditions": {"ref_name": {"include": ["refs/heads/v*"], "exclude": []}}},
         "GET environments/production": {"deployment_branch_policy": {"protected_branches": False}},
         "GET environments/production/deployment-branch-policies": {
             "branch_policies": [{"name": "main", "type": "branch"}]},
@@ -47,7 +51,6 @@ class Settings(unittest.TestCase):
         table["GET rules/branches/main"][3]["parameters"]["max_entries_to_build"] = 5
         table["GET rules/branches/main"][4]["parameters"]["required_status_checks"].pop()
         table["GET rulesets"] = []
-        table["GET rules/branches/v1.0.1"] = []
         table["GET rulesets/2"]["bypass_actors"] = [{"actor_type": "OrganizationAdmin", "bypass_mode": "always"}]
         table["GET environments/production"] = {"deployment_branch_policy": None}
         found, _ = self.compare(table)
@@ -58,8 +61,27 @@ class Settings(unittest.TestCase):
         self.assertTrue(all("differs from wanted" in line for line in found), found)
 
     def test_bypass_list_that_can_not_be_read(self):
-        found, _ = self.compare({"GET rulesets/2": {"name": "main"}})
+        table = good()
+        del table["GET rulesets/2"]["bypass_actors"]
+        found, _ = self.compare(table)
         self.assertEqual(len(found), 1)
+
+    def test_a_rule_for_branch_names_covers_all_of_them(self):
+        for include, exclude, enough in (
+            (["refs/heads/v*"], [], True), (["~ALL"], [], True), (["refs/heads/x", "refs/heads/v*"], [], True),
+            (["refs/heads/v1.0.1"], [], False), (["refs/heads/v1*"], [], False),
+            (["refs/heads/v*"], ["refs/heads/v2*"], False), (["refs/tags/v*"], [], False),
+        ):
+            table = good()
+            table["GET rulesets/3"]["conditions"]["ref_name"] = {"include": include, "exclude": exclude}
+            found, _ = self.compare(table)
+            self.assertEqual([line.split(":")[0] for line in found],
+                             [] if enough else ["branches v*, rule creation"], (include, exclude))
+
+    def test_a_rule_that_is_not_active_does_not_count(self):
+        table = good()
+        table["GET rulesets"][2]["enforcement"] = "evaluate"
+        self.assertEqual(len(self.compare(table)[0]), 1)
 
     def test_reviews_are_optional(self):
         table = good()
@@ -69,6 +91,6 @@ class Settings(unittest.TestCase):
 
     def test_nothing_set_up(self):
         found, optional = self.compare({
-            "GET rules/branches/main": [], "GET rules/branches/v1.0.1": [], "GET rulesets": [],
+            "GET rules/branches/main": [], "GET rulesets": [],
             "GET environments/production": (404, "")})
         self.assertEqual((len(found), len(optional)), (11, 3))

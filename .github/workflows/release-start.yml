@@ -1,4 +1,5 @@
-# First job of a release: may this tag be released now? The calling job must be named "start".
+# First job of a release: may this tag be released now? If so, its record is written before
+# any other job runs. The calling job must be named "start".
 name: Release start
 on:
   workflow_call:
@@ -22,7 +23,7 @@ on:
         description: The commit of the tag; release jobs check out this commit
         value: ${{ jobs.start.outputs.commit }}
       live:
-        description: The tag that is live now, or empty
+        description: The tag that is live now, or empty if there is none or it is not confirmed
         value: ${{ jobs.start.outputs.live }}
       attempt:
         description: The attempt of this run; every release job compares it with github.run_attempt
@@ -39,7 +40,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-      deployments: read
+      deployments: write
     outputs:
       proceed: ${{ steps.start.outputs.proceed }}
       commit: ${{ steps.start.outputs.commit }}

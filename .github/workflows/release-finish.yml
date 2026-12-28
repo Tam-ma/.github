@@ -1,4 +1,4 @@
-# Last job of a release: record what is live, open or close the issue. Red after a bad release.
+# Last job of a release: write into its record how it ended, open or close the issue. Red after a bad release.
 # The calling job needs `if: always()`.
 name: Release finish
 on:

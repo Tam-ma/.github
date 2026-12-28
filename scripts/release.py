@@ -1,13 +1,14 @@
 """The shared steps around a release: may it start, how did it end, is main live.
 
-What went live is recorded as a GitHub deployment of the released commit, with the
-tag in its payload. A record counts if it is for the commit of its tag, was written
-by GitHub Actions, and its success points to a run of the release workflow on main.
-The newest record says what is live.
+A release is recorded as a GitHub deployment of the released commit, with the tag and
+the number of the run in its payload: in_progress before anything changes, success or
+failure at the end. A record counts if it is for the commit of its tag, was written by
+GitHub Actions, and its success points to a run of the release workflow on main.
+The newest record alone says what is live.
 """
+import calendar
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ import time
 from common import Api, git, output, run_url, say, tag_commit, tag_number, tag_ref, tags_on
 from issues import FAILED, NOT_LIVE, report_bad, report_good
 from live_files import live_changes
+from statuses import run_number
 
 TASK = "release"
 START = "start"
@@ -34,39 +36,30 @@ def written_by(entry):
 
 
 class Records:
-    """The records of one name, newest first. workflow: file name of the release workflow."""
+    """The newest records of one name. workflow: file name of the release workflow."""
 
-    def __init__(self, api, name, workflow):
-        self.api, self.name, self.workflow = api, name, workflow
-        self.known_statuses, self.known_runs = {}, {}
-        found = api.pages(f"deployments?task={TASK}&environment={name}")
-        self.all = sorted((entry for entry in found if self.tag(entry)), key=lambda entry: entry["id"], reverse=True)
+    HISTORY = 100  # so many records are looked at in all,
+    OF_ONE_TAG = 10  # and so many of them to find out if a tag was live before
+
+    def __init__(self, api, name, workflow, tags):
+        self.api, self.name, self.workflow, self.tags = api, name, workflow, tags
+        found = api.get(f"deployments?task={TASK}&environment={name}&per_page={self.HISTORY}")
+        self.all = sorted(found, key=lambda entry: entry["id"], reverse=True)
 
     @staticmethod
-    def tag(record):
+    def payload(record, key):
         payload = record.get("payload")
-        tag = payload.get("tag") if isinstance(payload, dict) else None
-        return tag if isinstance(tag, str) and tag_number(tag) else None
+        return payload.get(key) if isinstance(payload, dict) else None
 
     def statuses(self, record):
-        """All statuses of a record, newest first."""
-        if record["id"] not in self.known_statuses:
-            found = self.api.pages(f"deployments/{record['id']}/statuses")
-            self.known_statuses[record["id"]] = sorted(found, key=lambda status: status["id"], reverse=True)
-        return self.known_statuses[record["id"]]
+        """The statuses of a record, newest first."""
+        found = self.api.get(f"deployments/{record['id']}/statuses?per_page=100")
+        return sorted(found, key=lambda status: status["id"], reverse=True)
 
     def release_run(self, url):
         """Does this address belong to a run of the release workflow on main?"""
-        if url not in self.known_runs:
-            self.known_runs[url] = self.look_up(url)
-        return self.known_runs[url]
-
-    def look_up(self, url):
-        address = f"{os.environ['GITHUB_SERVER_URL']}/{self.api.repo}/actions/runs/"
-        match = re.fullmatch(re.escape(address) + "([0-9]+)", url or "")
-        if not match:
-            return False
-        status, run = self.api.call("GET", f"actions/runs/{match[1]}", allow=(404,))
+        number, _ = run_number(url)
+        status, run = self.api.call("GET", f"actions/runs/{number}", allow=(404,)) if number else (404, None)
         return (
             status == 200
             and run["repository"]["full_name"] == self.api.repo
@@ -77,72 +70,81 @@ class Records:
         )
 
     def valid(self, record):
-        """Written by GitHub Actions, for the commit of its tag? The live check reports a tag that is gone."""
-        tag = self.tag(record)
-        if written_by(record) != WRITER:
-            return False
-        return not git("tag", "--list", tag).strip() or record["sha"] == tag_commit(tag)
+        """Written by GitHub Actions, for the commit of its tag, and that is a version tag on main?"""
+        tag = self.payload(record, "tag")
+        return written_by(record) == WRITER and tag in self.tags and record["sha"] == tag_commit(tag)
 
-    def counts(self, record, status):
-        return (
-            status["state"] == "success"
-            and written_by(status) == WRITER
-            and self.valid(record)
-            and self.release_run(status.get("log_url"))
-        )
+    def counts(self, status):
+        return status["state"] == "success" and written_by(status) == WRITER and self.release_run(status["log_url"])
 
-    def released(self, record):
-        return any(self.counts(record, status) for status in self.statuses(record))
-
-    def live(self):
-        """The tag that is live, or None."""
-        for record in self.all:
-            newest = self.statuses(record)[:1]
-            if newest and self.counts(record, newest[0]):
-                return self.tag(record)
-        return None
+    def newest(self):
+        """Return (state, tag, since) of the newest record: nothing, running, live or unconfirmed."""
+        if not self.all:
+            return "nothing", None, None
+        record = self.all[0]
+        tag, last = self.payload(record, "tag"), next(iter(self.statuses(record)), None)
+        tag = tag if tag in self.tags else None
+        since = calendar.timegm(time.strptime((last or record)["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
+        if self.valid(record):
+            if not last or last["state"] == "in_progress":
+                return "running", tag, since
+            if self.counts(last):
+                return "live", tag, since
+        return "unconfirmed", tag, since
 
     def was_live(self, tag):
-        return any(self.tag(record) == tag and self.released(record) for record in self.all)
+        """Does one of the last records of this tag have a success that counts?"""
+        same = [entry for entry in self.all if self.payload(entry, "tag") == tag and self.valid(entry)]
+        for record in same[:self.OF_ONE_TAG]:
+            good = next((status for status in self.statuses(record) if status["state"] == "success"), None)
+            if good and self.counts(good):
+                return True
+        return False
 
-    def unconfirmed(self):
-        """The tag of the newest record, if that record doesn't count."""
-        newest = self.all[0] if self.all else None
-        return self.tag(newest) if newest and not self.released(newest) else None
+    def own(self):
+        """The newest record of this run, unless it already had a success."""
+        for record in self.all:
+            if self.payload(record, "run") == os.environ["GITHUB_RUN_ID"] and written_by(record) == WRITER:
+                done = any(status["state"] == "success" for status in self.statuses(record))
+                return None if done else record
+        return None
 
-    def add(self, tag, commit):
-        """Record that this tag is live. Complete an unfinished record of the same tag."""
-        record = self.all[0] if self.all else None
-        if not record or self.tag(record) != tag or self.statuses(record) or not self.valid(record):
+    def begin(self, tag, commit):
+        """Record that this release starts. A re-run goes on with its own record."""
+        record = self.own()
+        if not record or record != self.all[0] or self.payload(record, "tag") != tag or not self.valid(record):
             _, record = self.api.call("POST", "deployments", {
                 "ref": commit,
                 "task": TASK,
                 "environment": self.name,
                 "auto_merge": False,
                 "required_contexts": [],
-                "payload": {"tag": tag},
-                "description": f"{tag} was released",
+                "payload": {"tag": tag, "run": os.environ["GITHUB_RUN_ID"]},
+                "description": f"Release {tag}",
             })
-        self.api.call("POST", f"deployments/{record['id']}/statuses", {
-            "state": "success", "log_url": run_url(), "description": f"{tag} was released",
-        })
+        self.write(record, "in_progress")
+
+    def write(self, record, state):
+        self.api.call("POST", f"deployments/{record['id']}/statuses", {"state": state, "log_url": run_url()})
 
 
 def may_start(tag, going_back, tags, records):
-    """Return (proceed, reason). A request that makes no sense raises."""
+    """Return (proceed, reason, the tag that is live). A request that makes no sense raises."""
     if tag not in tags:
         raise RuntimeError("this is not a version tag on main")
+    state, live, _ = records.newest()
+    live = live if state == "live" else None
     if going_back:
         # Also to the version that is recorded as live: after a release that
         # failed halfway, that is the way back.
         if not records.was_live(tag):
-            raise RuntimeError(f"there is no record that {tag} was live, so there is no going back to it")
-        return True, f"going back to {tag}"
+            raise RuntimeError(f"the last records don't show that {tag} was live: no record, no going back")
+        return True, f"going back to {tag}", live
     if tag != tags[-1]:
-        return False, f"{tags[-1]} is newer than {tag}: nothing to do"
-    if tag == records.live() and not records.unconfirmed():
-        return False, f"{tag} is already live: nothing to do"
-    return True, f"{tag} is the newest"
+        return False, f"{tags[-1]} is newer than {tag}: nothing to do", live
+    if tag == live:
+        return False, f"{tag} is already live: nothing to do", live
+    return True, f"{tag} is the newest", live
 
 
 def outcome(jobs, needs):
@@ -162,15 +164,17 @@ def outcome(jobs, needs):
     return ("good", "every job succeeded") if proceed else ("none", "nothing to do")
 
 
-def may_record(tag, commit, going_back, tags, live):
-    """Return the reason why this tag must not be recorded as live, or None."""
-    if tag not in tags:
-        return "it is not a version tag on main"
-    if tag_commit(tag) != commit:
-        return "the tag is not on the commit that was released"
-    if not going_back and live and tag_number(live) > tag_number(tag):
-        return f"the newer {live} went live meanwhile"
-    return None
+def end(records, record, state, tag, commit):
+    """Write the end of a release into its record. Return the reason if it is not live after all, or None."""
+    refusal = None
+    if state == "good":
+        if not record or record != records.all[0] or records.payload(record, "tag") != tag:
+            refusal = "the newest record is not the one of this release"
+        elif not records.valid(record) or record["sha"] != commit:
+            refusal = "the tag is not on the commit that was released"
+    if record:
+        records.write(record, "success" if state == "good" and not refusal else "failure")
+    return refusal
 
 
 def landed(commit):
@@ -202,12 +206,14 @@ def waiting_since(live, list_path):
 
 def compare(tags, records, list_path, grace):
     """Return (state, reason); state is same, waiting or different."""
-    live, newest = records.live(), tags[-1] if tags else None
-    if unconfirmed := records.unconfirmed():
-        return "different", (f"what is live can't be confirmed: the newest record, for {unconfirmed}, "
-                             "has no success from a release run. Re-run all jobs of its release")
-    if live and live not in tags:
-        return "different", f"{live} is recorded as live, but main has no such version tag"
+    state, live, since = records.newest()
+    if state == "running" and time.time() - since < grace:
+        return "waiting", f"the release of {live} is running"
+    if state in ("running", "unconfirmed"):
+        why = "did not finish" if state == "running" else "has no confirmed success"
+        return "different", (f"what is live can't be confirmed: the newest release ({live or 'no version tag on main'}) {why}. "
+                             "Release the newest tag, or go back")
+    newest = tags[-1] if tags else None
     if live and live == newest and not live_changes(tag_ref(live), "HEAD", list_path):
         return "same", f"main is live with {live}"
     if time.time() - waiting_since(live, list_path) < grace:
@@ -226,10 +232,14 @@ def start(api, env):
     if env["GITHUB_REF"] != MAIN:
         raise RuntimeError("start the release workflow on main")
     tag, going_back = env["TAG"], env["GOING_BACK"] == "true"
-    records = Records(api, env["LIVE_NAME"], own_workflow(env))
-    proceed, reason = may_start(tag, going_back, tags_on("HEAD"), records)
+    tags = tags_on("HEAD")
+    records = Records(api, env["LIVE_NAME"], own_workflow(env), tags)
+    proceed, reason, live = may_start(tag, going_back, tags, records)
+    commit = tag_commit(tag)
+    if proceed:
+        records.begin(tag, commit)
     output(
-        proceed=str(proceed).lower(), commit=tag_commit(tag), live=records.live() or "",
+        proceed=str(proceed).lower(), commit=commit, live=live or "",
         attempt=env["GITHUB_RUN_ATTEMPT"], going_back=str(going_back).lower(),
     )
     say(reason)
@@ -249,16 +259,15 @@ def finish(api, env):
         say("Only a part of this run was started again. Nothing was recorded. Re-run all jobs.")
         return False
     state, reason = outcome(env["JOBS"].split(), needs)
-    if state == "good":
-        tags, records = tags_on("HEAD"), Records(api, env["LIVE_NAME"], own_workflow(env))
-        if refusal := may_record(tag, given.get("commit"), going_back, tags, records.live()):
-            state, reason = "bad", refusal
-        else:
-            try:
-                records.add(tag, given["commit"])
-            except (RuntimeError, OSError) as error:
-                print(error)
-                state, reason = "bad", "it was released, but the record is incomplete (re-run all jobs)"
+    if state != "none":
+        try:
+            tags = tags_on("HEAD")
+            records = Records(api, env["LIVE_NAME"], own_workflow(env), tags)
+            if refusal := end(records, records.own(), state, tag, given.get("commit")):
+                state, reason = "bad", refusal
+        except Exception as error:  # whatever it is, the record then stays unfinished
+            print(f"{type(error).__name__}: {error}")
+            state, reason = "bad", f"{reason}, but the end could not be recorded (re-run all jobs)"
     if state == "good" and not going_back and tag == tags[-1]:
         report_good(api, FAILED, f"{tag} was released: {link}")
     elif state == "bad":
@@ -269,8 +278,9 @@ def finish(api, env):
 
 
 def check(api, env):
-    state, reason = compare(
-        tags_on("HEAD"), Records(api, env["LIVE_NAME"], env["RELEASE_WORKFLOW"]), env["NOT_LIVE"], int(env["GRACE_MINUTES"]) * 60)
+    tags = tags_on("HEAD")
+    records = Records(api, env["LIVE_NAME"], env["RELEASE_WORKFLOW"], tags)
+    state, reason = compare(tags, records, env["NOT_LIVE"], int(env["GRACE_MINUTES"]) * 60)
     if state == "same":
         report_good(api, NOT_LIVE, f"{reason}: {run_url()}")
     elif state == "different":

@@ -117,9 +117,12 @@ def event():
         return json.load(file)
 
 
+def runs_url():
+    return f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+
+
 def run_url():
-    env = os.environ
-    return f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+    return f"{runs_url()}{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']}"
 
 
 def say(text):

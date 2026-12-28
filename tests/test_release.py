@@ -102,10 +102,67 @@ class Start(ReleaseCase):
     def test_an_incomplete_record_is_not_live(self):
         api = Hub("v1.0.1")
         api.record("v1.0.3")
-        found = self.start(api, "v1.0.3")
-        self.assertEqual((found["live"], found["proceed"]), ("v1.0.1", "true"))
         with self.assertRaises(RuntimeError):
             self.start(api, "v1.0.3", back=True)
+        found = self.start(api, "v1.0.3")
+        self.assertEqual((found["live"], found["proceed"]), ("", "true"))
+
+    def test_the_record_is_there_before_a_release_job_may_run(self):
+        api = Hub("v1.0.1")
+        self.start(api, "v1.0.3")
+        self.assertEqual([record["states"] for record in api.records], [["success"], ["in_progress"]])
+        self.assertEqual(api.records[1]["ref"], self.git("rev-parse", "refs/tags/v1.0.3"))
+        self.assertIn("/actions/runs/1/attempts/1", api.records[1]["url"])
+
+    def test_without_a_record_there_is_no_permission(self):
+        api = Hub("v1.0.1", broken_status=True)
+        with self.assertRaises(RuntimeError):
+            self.start(api, "v1.0.3")
+
+    def test_nothing_to_do_leaves_no_record(self):
+        api = Hub("v1.0.3")
+        self.start(api, "v1.0.2")
+        self.start(api, "v1.0.3")
+        self.assertEqual(len(api.records), 1)
+
+    def test_already_live_needs_a_confirmed_success_as_the_newest_record(self):
+        for state in ("failure", "in_progress", "inactive", "error"):
+            api = Hub("v1.0.3")
+            api.record("v1.0.3", state)
+            self.assertEqual(self.start(api, "v1.0.3")["proceed"], "true", state)
+        api = Hub("v1.0.3")
+        api.records[0]["states"].append("failure")
+        self.assertEqual(self.start(api, "v1.0.3")["proceed"], "true")
+
+    def test_a_re_run_goes_on_with_its_own_record(self):
+        for state in ("in_progress", "failure"):
+            api = Hub("v1.0.1")
+            self.start(api, "v1.0.3")
+            api.records[1]["states"][-1] = state
+            self.step("start", api, TAG="v1.0.3", GITHUB_RUN_ATTEMPT="2")
+            self.assertEqual((len(api.records), api.records[1]["states"]), (2, [state, "in_progress"]))
+            self.assertIn("/actions/runs/1/attempts/2", api.records[1]["url"])
+            self.step("start", api, TAG="v1.0.3", GITHUB_RUN_ID="2")
+            self.assertEqual(len(api.records), 3)
+
+    def test_a_record_that_can_not_count_is_not_used_again(self):
+        for change in ({"sha": "other"}, {"creator": "someone"}):
+            api = Hub()
+            api.begin("v1.0.3", **change)
+            self.start(api, "v1.0.3")
+            self.assertEqual(len(api.records), 2, change)
+
+    def test_going_back_reads_only_a_limited_history(self):
+        api = Hub("v1.0.1", *["v1.0.3"] * 200)
+        with self.assertRaisesRegex(RuntimeError, "no record"):
+            self.start(api, "v1.0.1", back=True)
+        api = Hub("v1.0.1", "v1.0.3")
+        for _ in range(30):
+            api.record("v1.0.1", "failure")
+        api.reads = 0
+        with self.assertRaisesRegex(RuntimeError, "no record"):
+            self.start(api, "v1.0.1", back=True)
+        self.assertLess(api.reads, 25)
 
 
 class RecordCheck(ReleaseCase):
@@ -131,7 +188,10 @@ class RecordCheck(ReleaseCase):
             self.assertEqual(self.live(api), "", change)
 
     def test_other_addresses_and_missing_runs_do_not_count(self):
-        for url in ("", None, f"{Hub.RUNS}/2", f"{Hub.RUNS}/1/x", "https://example.invalid/fork/x/actions/runs/1"):
+        api = Hub()
+        api.record("v1.0.2", "success", url=f"{Hub.RUNS}/1/attempts/3")
+        self.assertEqual(self.live(api), "v1.0.2")
+        for url in ("", None, f"{Hub.RUNS}/2", f"{Hub.RUNS}/1/x", f"{Hub.RUNS}/1/attempts/x", "https://example.invalid/fork/x/actions/runs/1"):
             api = Hub()
             api.record("v1.0.2", "success", url=url)
             self.assertEqual(self.live(api), "", url)
@@ -150,7 +210,9 @@ class RecordCheck(ReleaseCase):
 
 
 class Finish(ReleaseCase):
-    def finish(self, api, tag="v1.0.3", jobs="deploy", back=False, attempt="1", proceed="true", start="success", commit=None, **results):
+    def finish(self, api, tag="v1.0.3", jobs="deploy", back=False, attempt="1", proceed="true", start="success", commit=None, begin=True, **results):
+        if begin and proceed == "true" and start == "success":
+            api.begin(tag)
         commit = commit or self.git("rev-parse", f"refs/tags/{tag}")
         outputs = {"proceed": proceed, "attempt": "1", "commit": commit, "going_back": str(back).lower()}
         needs = {"start": {"result": start, "outputs": outputs if start == "success" else {}}}
@@ -172,11 +234,56 @@ class Finish(ReleaseCase):
             api = Hub("v1.0.1")
             self.assertFalse(self.finish(api, jobs=jobs, **results), (jobs, results))
             self.assertEqual((api.live(), api.open_kinds()), (["v1.0.1"], [FAILED]), (jobs, results))
+            self.assertEqual(api.records[-1]["states"], ["in_progress", "failure"])
 
     def test_failed_start_is_bad(self):
         api = Hub()
         self.assertFalse(self.finish(api, start="failure", proceed="", deploy="skipped"))
         self.assertEqual(api.open_kinds(), [FAILED])
+
+    def test_a_start_that_broke_off_after_its_record_is_a_failure(self):
+        api = Hub("v1.0.1")
+        api.begin("v1.0.3")
+        self.assertFalse(self.finish(api, start="failure", proceed="", deploy="skipped"))
+        self.assertEqual(api.records[1]["states"], ["in_progress", "failure"])
+
+    def test_a_later_attempt_whose_start_broke_off_leaves_a_success_alone(self):
+        api = Hub("v1.0.1")
+        self.finish(api, deploy="success")
+        self.assertFalse(self.finish(api, start="failure", proceed="", attempt="2", deploy="skipped"))
+        self.assertEqual(api.live(), ["v1.0.3"])
+
+    def test_any_error_is_red_with_an_issue_and_leaves_the_record_unfinished(self):
+        for path in ("deployments?", "deployments/2/statuses"):
+            api = Hub("v1.0.1")
+            api.begin("v1.0.3")
+            real = api.call
+
+            def broken(method, address, *more, **named):
+                if address.startswith(path):
+                    raise OSError("no answer")
+                return real(method, address, *more, **named)
+
+            with mock.patch.object(api, "call", broken):
+                done = self.finish(api, begin=False, deploy="success")
+            self.assertFalse(done, path)
+            self.assertEqual((api.records[1]["states"], api.open_kinds()), (["in_progress"], [FAILED]), path)
+
+    def test_only_the_newest_record_becomes_live(self):
+        api = Hub("v1.0.1")
+        api.begin("v1.0.3")
+        api.begin("v1.0.3", run="2")
+        self.assertFalse(self.finish(api, begin=False, deploy="success"))
+        self.assertEqual([record["states"][-1] for record in api.records], ["success", "failure", "in_progress"])
+        self.assertEqual(api.open_kinds(), [FAILED])
+
+    def test_without_an_own_record_nothing_is_live(self):
+        for run in (None, "2"):
+            api = Hub("v1.0.1")
+            if run:
+                api.begin("v1.0.3", run=run)
+            self.assertFalse(self.finish(api, begin=False, deploy="success"))
+            self.assertEqual((api.live(), api.open_kinds()), (["v1.0.1"], [FAILED]))
 
     def test_nothing_to_do(self):
         api = Hub("v1.0.3")
@@ -190,8 +297,10 @@ class Finish(ReleaseCase):
         self.assertEqual((api.live(), api.issues), (["v1.0.1"], []))
 
     def test_does_not_record_an_older_tag_over_a_newer_live_one(self):
-        api = Hub("v1.0.3")
-        self.assertFalse(self.finish(api, tag="v1.0.2", deploy="success"))
+        api = Hub()
+        api.begin("v1.0.2")
+        api.record("v1.0.3", "success")
+        self.assertFalse(self.finish(api, tag="v1.0.2", begin=False, deploy="success"))
         self.assertEqual((api.live(), api.open_kinds()), (["v1.0.3"], [FAILED]))
 
     def test_records_the_truth_if_a_newer_tag_waits(self):
@@ -216,7 +325,6 @@ class Finish(ReleaseCase):
     def test_records_the_commit_that_start_gave_out(self):
         api = Hub()
         self.assertTrue(self.finish(api, deploy="success"))
-        self.assertEqual(api.records[0]["ref"], self.git("rev-parse", "refs/tags/v1.0.3"))
         self.assertFalse(self.finish(Hub(), commit=self.git("rev-parse", "v1.0.1"), deploy="success"))
 
     def test_incomplete_record_is_reported_and_completed_by_a_re_run(self):
@@ -224,22 +332,15 @@ class Finish(ReleaseCase):
         self.assertFalse(self.finish(api, deploy="success"))
         self.assertEqual((api.live(), api.open_kinds()), (["v1.0.1"], [FAILED]))
         api.broken_status = False
-        self.assertTrue(self.finish(api, deploy="success"))
+        self.assertTrue(self.finish(api, begin=False, deploy="success"))
         self.assertEqual((api.live()[-1], len(api.records), api.open_kinds()), ("v1.0.3", 2, []))
 
     def test_completes_only_a_record_that_can_count(self):
         for change in ({"sha": "other"}, {"creator": "someone"}):
             api = Hub()
-            api.record("v1.0.3", **change)
-            self.assertTrue(self.finish(api, deploy="success"))
-            self.assertEqual((len(api.records), api.records[0]["states"]), (2, []), change)
-
-    def test_an_incomplete_record_before_another_release_is_not_reused(self):
-        api = Hub("v1.0.1")
-        api.record("v1.0.3")
-        api.record("v1.0.1", "success")
-        self.assertTrue(self.finish(api, deploy="success"))
-        self.assertEqual(len(api.records), 4)
+            api.begin("v1.0.3", **change)
+            self.assertFalse(self.finish(api, begin=False, deploy="success"))
+            self.assertNotIn("success", api.records[0]["states"], change)
 
 
 class Check(ReleaseCase):
@@ -286,10 +387,56 @@ class Check(ReleaseCase):
     def test_after_going_back_the_issue_opens(self):
         self.assertEqual(self.check(Hub("v1.0.1", "v1.0.3", "v1.0.1")), (False, [NOT_LIVE]))
 
-    def test_incomplete_record(self):
-        api = Hub("v1.0.2")
-        api.record("v1.0.3")
-        self.assertEqual(self.check(api), (False, [NOT_LIVE]))
+    def reason(self, api):
+        with mock.patch.object(release, "say") as said:
+            return self.check(api)[0], said.call_args[0][0]
+
+    def test_a_running_release_is_waited_for_and_then_reported(self):
+        for states in (["in_progress"], []):
+            for tag in ("v1.0.3", "v1.0.1"):
+                api = Hub("v1.0.3")
+                api.record(tag, *states)
+                self.assertRegex(self.reason(api)[1], "^waiting")
+                self.assertEqual(self.check(api), (True, []))
+                api = Hub("v1.0.3")
+                api.record(tag, *states, age=2 * HOUR)
+                self.assertRegex(self.reason(api)[1], "can't be confirmed")
+                self.assertEqual(self.check(api), (False, [NOT_LIVE]))
+
+    def test_after_a_failure_only_a_good_end_confirms_what_is_live(self):
+        for tag in ("v1.0.3", "v1.0.1"):
+            api = Hub("v1.0.1", "v1.0.3")
+            api.record(tag, "in_progress", "failure")
+            self.assertRegex(self.reason(api)[1], "can't be confirmed")
+            self.assertEqual(self.check(api), (False, [NOT_LIVE]))
+            api.record("v1.0.1", "in_progress", "success")
+            self.assertRegex(self.reason(api)[1], "live is v1.0.1")
+            api.record("v1.0.3", "in_progress", "success")
+            self.assertEqual(self.check(api), (True, []))
+
+    def test_the_newest_record_counts_also_if_it_is_malformed(self):
+        first = self.git("rev-parse", "v1.0.1")
+        for change in ({"payload": {}}, {"payload": {"tag": "v1.0.9"}}, {"payload": {"tag": "x"}},
+                       {"payload": None}, {"sha": first}, {"creator": {"login": "someone"}},
+                       {"states": ["success", "inactive"]}, {"states": ["success", "failure"]}, {"url": ""}):
+            api = Hub("v1.0.3")
+            api.record("v1.0.3", "success")
+            api.records[1].update(change)
+            done, reason = self.reason(api)
+            self.assertFalse(done, change)
+            self.assertRegex(reason, "can't be confirmed", change)
+        api = Hub("v1.0.3")
+        api.record("v1.0.9", "in_progress")
+        self.assertRegex(self.reason(api)[1], "can't be confirmed")
+
+    def test_few_reads_however_long_the_history(self):
+        for last in ([], ["failure"], ["in_progress"]):
+            api = Hub(*["v1.0.1", "v1.0.3"] * 150)
+            if last:
+                api.record("v1.0.3", *last)
+            api.reads = 0
+            self.step("check", api)
+            self.assertLessEqual(api.reads, 4, last)
 
     def test_unfinished_record_never_says_same_nor_closes_the_issue(self):
         for tag in ("v1.0.3", "v1.0.1"):
@@ -297,6 +444,8 @@ class Check(ReleaseCase):
             self.check(api)
             api.record("v1.0.3", "success")
             api.record(tag)
+            self.assertEqual(self.check(api), (True, [NOT_LIVE]), tag)
+            api.records[-1]["when"] = api.time(2 * HOUR)
             self.assertEqual(self.check(api), (False, [NOT_LIVE]), tag)
 
     def test_undone_change_whose_tag_never_went_live_stays_overdue(self):

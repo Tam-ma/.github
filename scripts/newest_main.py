@@ -7,7 +7,8 @@ import os
 import re
 import sys
 
-from common import Api, event, run_url, say
+from common import Api, event, say
+from statuses import NewerRun, failure_on_error, report
 
 CONTEXT = "contains newest main"
 QUEUE_REF = re.compile(r"refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}")
@@ -30,7 +31,11 @@ def tree(api, commit):
 
 
 def messages(api, base, head):
+    if base == head:
+        return []
     commits = api.pages(f"compare/{base}...{head}", key="commits")
+    if len(commits) < max(1, api.get(f"compare/{base}...{head}?per_page=1")["total_commits"]):
+        raise RuntimeError(f"the comparison of {base[:7]} and {head[:7]} is not complete")
     return [commit["commit"]["message"] for commit in commits]
 
 
@@ -67,39 +72,50 @@ def judge_group(api, data):
     return judge_queue(api, group["head_ref"], group["base_sha"], group["head_sha"])
 
 
-def started_for(api, data, ref, commit):
-    """The pull request a run started by hand is for. The commit must be its head."""
+def asked_for(data, ref):
+    """The number of the pull request that a run started by hand is for."""
     number = str((data.get("inputs") or {}).get("pull_request") or "")
     if QUEUE_REF.fullmatch(ref) or not re.fullmatch("[0-9]+", number):
         raise RuntimeError("start this on the branch of a pull request, with its number")
+    return int(number)
+
+
+def check_head(api, number, commit):
+    """Raise unless this commit is the head of that open pull request."""
     pull = api.get(f"pulls/{number}")
     head = pull["head"]
     if pull["state"] != "open" or pull["base"]["ref"] != "main":
         raise RuntimeError(f"pull request {number} is not open for main")
     if head["sha"] != commit or (head["repo"] or {}).get("full_name") != api.repo:
         raise RuntimeError(f"this commit is not the head of pull request {number}")
-    return int(number)
 
 
-def set_status(api, commit, ok, reason):
-    api.call("POST", f"statuses/{commit}", {
-        "context": CONTEXT,
-        "state": "success" if ok else "failure",
-        "description": reason[:140],
-        "target_url": run_url(),
-    })
+def started_for(api, data, ref, commit):
+    """The pull request a run started by hand is for. The commit must be its head."""
+    number = asked_for(data, ref)
+    check_head(api, number, commit)
+    return number
+
+
+def write(api, commit, state, reason):
+    report(api, commit, {CONTEXT: (state, reason)})
 
 
 def check_pull(api, head, number):
-    """Judge and report. Repeat if main moved meanwhile. The last word is about the newest main."""
+    """Judge and report. Green is written only while main is the one that was judged."""
     for _ in range(5):
+        write(api, head, "pending", "being checked")
         main = main_tip(api)
         ok, reason = judge_pull(api, head, number, main)
-        set_status(api, head, ok, reason)
+        if not ok:
+            write(api, head, "failure", reason)
+            return False, reason
         if main_tip(api) == main:
-            return ok, reason
+            write(api, head, "success", reason)
+            if main_tip(api) == main:
+                return True, reason
     reason = "main keeps moving: run this check again"
-    set_status(api, head, False, reason)
+    write(api, head, "failure", reason)
     return False, reason
 
 
@@ -110,8 +126,10 @@ def mark_outdated(api):
         head = pull["head"]["sha"]
         try:
             if not contains(api, head, main):
-                set_status(api, head, False, "main has moved: merge main into this branch")
+                write(api, head, "failure", "main has moved: merge main into this branch")
                 marked.append(pull["number"])
+        except NewerRun:
+            pass  # it started after this merge, so it has judged by this main or a newer one
         except RuntimeError as error:
             print(f"pull request {pull['number']}: {error}")
             failed.append(pull["number"])
@@ -125,16 +143,22 @@ def run():
         say(f"Set to red: {marked or 'none'}. Could not be set: {failed or 'none'}.")
         return not failed
     if name == "merge_group":
-        ok, reason = judge_group(api, data)
-        set_status(api, data["merge_group"]["head_sha"], ok, reason)
+        commit = data["merge_group"]["head_sha"]
+        with failure_on_error(api, commit, [CONTEXT]):
+            write(api, commit, "pending", "being checked")
+            ok, reason = judge_group(api, data)
+            write(api, commit, "success" if ok else "failure", reason)
     elif name == "pull_request":
-        pull = data["pull_request"]
-        ok, reason = check_pull(api, pull["head"]["sha"], pull["number"])
+        commit = data["pull_request"]["head"]["sha"]
+        with failure_on_error(api, commit, [CONTEXT]):
+            ok, reason = check_pull(api, commit, data["pull_request"]["number"])
     elif name == "workflow_dispatch":
-        commit = os.environ["GITHUB_SHA"]
-        ok, reason = check_pull(api, commit, started_for(api, data, os.environ["GITHUB_REF"], commit))
+        commit, number = os.environ["GITHUB_SHA"], asked_for(data, os.environ["GITHUB_REF"])
+        with failure_on_error(api, commit, [CONTEXT]):
+            check_head(api, number, commit)
+            ok, reason = check_pull(api, commit, number)
     else:
-        ok, reason = False, f"unexpected event {name}"
+        raise RuntimeError(f"unexpected event {name}")
     say(f"{'Yes' if ok else 'No'}: {reason}")
     return ok
 
